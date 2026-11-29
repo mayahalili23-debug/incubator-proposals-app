@@ -226,8 +226,15 @@
   .pv-day{margin:0 0 12px;padding:12px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--card)}
   .pv-day h3{margin:0 0 6px;font-size:15px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
   .pv-day h4{margin:12px 0 4px;font-size:13px}
-  .pv-it{border-top:1px solid var(--line);padding:8px 0;white-space:pre-line;font-size:13px}
-  .pv-it b{font-size:13.5px}
+  .pv-it{border:1px solid var(--line);border-radius:9px;padding:9px 11px;margin:9px 0;font-size:13px;background:var(--card);
+         border-inline-start:4px solid var(--line)}
+  .pv-it-h{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding-bottom:6px;margin-bottom:6px;border-bottom:1px dashed var(--line)}
+  .pv-it-show{font-size:14.5px}
+  .pv-it-count{color:var(--muted);font-size:12px}
+  .pv-it-body{white-space:pre-line}
+  .pv-it-ppl{margin-top:5px;overflow-wrap:anywhere}
+  .pv-it-warn{margin-top:5px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+  .pv-it-cf{margin-top:7px;padding-top:6px;border-top:1px dashed var(--line);font-size:12.5px;overflow-wrap:anywhere}
   .pv-tagcat{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px}
   .pv-cal .agenda .ag-day{cursor:pointer}
   .pv-cal .agenda .ag-day.sel{box-shadow:inset 0 0 0 2px var(--accent)}
@@ -1017,7 +1024,7 @@ window.ProposalsLogic = (function () {
    * would refuse it anyway. Blank id = the tab is not shown. */
   var PREVIEW_BOARD_ID = "5108626359";
   var PREVIEW_TITLE = "תצוגה ראשונית – לא שיבוץ מאושר";
-  var PREVIEW_DATA_DATE = "26.11.2026";
+  var PREVIEW_DATA_DATE = "29.11.2026";
   /* the participant match levels of a venue-free proposal, each its own list */
   var PREVIEW_LEVELS = [
     { key: "possible", label: "אפשרי", title: "הצעות אפשריות", note: "כל המשתתפים הרלוונטיים ענו וזמינים." },
@@ -2020,20 +2027,50 @@ window.ProposalsLogic = (function () {
     return '<span class="chip pv-chip ' + cat.cls + '" title="' + esc(r.show + " · " + r.venue + " · " + cat.label) + '">' +
       '<span class="c-show">' + (cf ? "! " : "") + esc(r.show) + '</span><span class="c-meta">' + esc(r.venue) + "</span></span>";
   }
+  /** the people text of a row, split into who is unavailable and who has not answered */
+  function pvPeopleOf(r) {
+    var out = { unavail: [], missing: [], other: [] };
+    String(r.people || "").split("\n").forEach(function (line) {
+      var m = /^לא זמינים בתאריך:\s*(.*)$/.exec(line), n = /^לא ענו לטופס הזמינות[^:]*:\s*(.*)$/.exec(line);
+      if (m) { out.unavail = out.unavail.concat(m[1].split(/,\s*/).filter(Boolean)); }
+      else if (n) { out.missing = out.missing.concat(n[1].split(/,\s*/).filter(Boolean)); }
+      else if (line.trim()) { out.other.push(line.trim()); }
+    });
+    return out;
+  }
+  /* 29.11.2026, after "אתי וקנין in ממתקה": every line that names a person also names the show the
+     person belongs to; "לא זמין" and "לא ענה" are separate lines with the names; the venue conflict
+     comes last and names other SHOWS only, never people. */
   function pvDayItem(r, conflicts) {
     var cat = pvCatOf(r);
     var cf = conflicts.filter(function (x) { return x.venue === r.venue && x.shows.indexOf(r.show) !== -1; })[0];
+    var ppl = pvPeopleOf(r);
+    var head = [];
+    if (ppl.unavail.length) { head.push("לא זמינים: " + ppl.unavail.length); }
+    if (ppl.missing.length) { head.push("לא ענו: " + ppl.missing.length); }
     var lines = [];
     lines.push("אולם: " + r.venue + (r.region ? " (" + r.region + ")" : ""));
     lines.push("אישור אולם: " + (r.section === "cond" ? "מותנה באישור האולם (דורש בדיקה)" : (r.venueOk || "אולם פנוי")));
-    lines.push("רמת התאמה: " + (r.level || "לא ידועה") + (r.section === "ok" && L.pvCategory(r) !== "ok" ? " · " + L.pvPeopleFlag(r) : ""));
+    lines.push("רמת התאמה: " + (r.level || "לא ידועה"));
     if (r.section === "ok" && r.score != null) { lines.push("ניקוד: " + L.formatScore(r.score)); }
     if (r.reason) { lines.push(r.reason); }
-    if (r.people) { lines.push("משתתפים: " + r.people); }
-    if (r.warnings) { lines.push("אזהרות: " + r.warnings); }
-    if (cf) { lines.push("התנגשות: באותו אולם ובאותו תאריך מוצעות גם " + cf.shows.filter(function (x) { return x !== r.show; }).join(", ")); }
-    return '<div class="pv-it"><b>' + esc(r.show) + '</b> <span class="pv-tagcat ' + cat.cls + '">' + esc(cat.label) + "</span>" +
-      (cf ? ' <span class="pv-cf">התנגשות</span>' : "") + "\n" + esc(lines.join("\n")) + "</div>";
+    var html = '<div class="pv-it"><div class="pv-it-h"><b class="pv-it-show">' + esc(r.show) + '</b> <span class="pv-tagcat ' + cat.cls + '">' +
+      esc(cat.label) + "</span>" + (head.length ? ' <span class="pv-it-count">' + esc(head.join(" · ")) + "</span>" : "") + "</div>" +
+      '<div class="pv-it-body">' + esc(lines.join("\n")) + "</div>";
+    var who = [];
+    if (ppl.unavail.length) { who.push('<div class="pv-it-ppl pv-it-un"><b>לא זמינים ב' + esc(r.show) + ":</b> " + esc(ppl.unavail.join(", ")) + "</div>"); }
+    if (ppl.missing.length) { who.push('<div class="pv-it-ppl pv-it-mi"><b>לא ענו לטופס הזמינות (' + esc(r.show) + "):</b> " + esc(ppl.missing.join(", ")) + " · לא נחשבים זמינים</div>"); }
+    if (!ppl.unavail.length && !ppl.missing.length) { ppl.other.forEach(function (t) { who.push('<div class="pv-it-ppl">משתתפי ' + esc(r.show) + ": " + esc(t) + "</div>"); }); }
+    html += who.join("");
+    if (r.warnings) {
+      html += '<div class="pv-it-warn">' + String(r.warnings).split("\n").filter(Boolean)
+        .map(function (w) { return "<div>אזהרה (" + esc(r.show) + "): " + esc(w) + "</div>"; }).join("") + "</div>";
+    }
+    if (cf) {
+      html += '<div class="pv-it-cf"><span class="pv-cf">התנגשות באולם</span> ' + "האולם " + esc(r.venue) + " מוצע באותו תאריך גם להצגות: " +
+        esc(cf.shows.filter(function (x) { return x !== r.show; }).join(", ")) + ". ההתנגשות היא באולם בלבד ואינה נוגעת למשתתפים.</div>";
+    }
+    return html + "</div>";
   }
   function pvDayPanel(c) {
     var shown = c.items, more = c.day_rows.filter(function (r) { return shown.indexOf(r) === -1; });
