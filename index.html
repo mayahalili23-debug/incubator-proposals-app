@@ -228,7 +228,16 @@
   .pv-hid{font-size:11px;color:var(--muted)}
   /* 29.11.2026 (Raaya): alternatives open inside the calendar, not in a panel above it */
   .pv-x{font:inherit;font-size:11px;color:var(--accent);background:none;border:0;padding:1px 0;cursor:pointer;text-align:start;text-decoration:underline}
-  .pv-chip.pv-alt{opacity:.78;border-style:dashed}
+  /* 1.12.2026: an alternative never touches the border (the border is the level's: dotted = participant to
+     clarify, dashed = venue to approve). It is fainter, has a stripe on its start side and a line "חלופה". */
+  .pv-chip.pv-alt{opacity:.82;box-shadow:inset -3px 0 0 var(--muted)}
+  .pv-chip.pv-alt::after{content:"חלופה";display:block;font-size:10px;font-weight:600;color:var(--muted)}
+  /* the level colours win over the neutral background of .chip:not(.s-possible)... (more specific) */
+  .pv-cal .chip.pv-chip.pv-c-pending{background:var(--possible);color:var(--possible-ink)}
+  .pv-cal .chip.pv-chip.pv-c-cond{background:var(--card);color:var(--ink)}
+  .cal-legend .sw.pv-c-pending{background:var(--possible);border:1.5px dotted var(--review-ink)}
+  .cal-legend .sw.pv-c-cond{background:var(--card);border:1.5px dashed var(--accent)}
+  .cal-legend .sw.pv-sw-alt{background:var(--bg);opacity:.82;box-shadow:inset -3px 0 0 var(--muted)}
   /* existing activities (display only): inverted, solid, and named "בלוח" so they never read as a proposal */
   .chip.pv-act,.chip.pv-act:not(.s-possible):not(.s-review):not(.s-deep){background:var(--ink);color:var(--card);border:1px solid var(--ink)}
   .chip.pv-act .c-show,.chip.pv-act .c-meta{color:var(--card)}
@@ -2318,8 +2327,10 @@ window.ProposalsLogic = (function () {
         (c.iso === pv.day ? pvDayPanel(c, "pv-day-panel-m") : "");
     }).join("") : '<div class="ag-day">אין הצעות בחודש הזה.</div>') + "</div>";
     var legend = '<div class="cal-legend">' + L.PREVIEW_CATS.map(function (c) {
-      return '<span><span class="sw ' + c.cls + '"' + (c.key === "cond" ? ' style="border:1.5px dashed var(--accent)"' : "") + "></span>" + esc(c.label) + "</span>";
-    }).join("") + '<span><span class="sw" style="background:var(--hol)"></span>חג</span>' +
+      return '<span><span class="sw ' + c.cls + '"></span>' + esc(c.label) +
+        (c.key === "pending" ? " (מסגרת מנוקדת)" : c.key === "cond" ? " (מסגרת מקווקות)" : "") + "</span>";
+    }).join("") + '<span><span class="sw pv-sw-alt"></span>חלופה (ביום מורחב): חיוורת, עם פס בצד ושורה "חלופה"</span>' +
+      '<span><span class="sw" style="background:var(--hol)"></span>חג</span>' +
       '<span><span class="pv-cf">התנגשות</span> אותו אולם ותאריך לכמה הצגות</span>' +
       '<span><span class="chip pv-act" style="display:inline-block;width:auto;padding:0 6px">בלוח</span> פעילות שכבר בלוח הפעילות</span></div>';
     el("pv-body").innerHTML =
