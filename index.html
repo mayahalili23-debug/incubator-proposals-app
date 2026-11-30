@@ -229,6 +229,15 @@
   /* 29.11.2026 (Raaya): alternatives open inside the calendar, not in a panel above it */
   .pv-x{font:inherit;font-size:11px;color:var(--accent);background:none;border:0;padding:1px 0;cursor:pointer;text-align:start;text-decoration:underline}
   .pv-chip.pv-alt{opacity:.78;border-style:dashed}
+  /* existing activities (display only): inverted, solid, and named "בלוח" so they never read as a proposal */
+  .chip.pv-act,.chip.pv-act:not(.s-possible):not(.s-review):not(.s-deep){background:var(--ink);color:var(--card);border:1px solid var(--ink)}
+  .chip.pv-act .c-show,.chip.pv-act .c-meta{color:var(--card)}
+  .pv-act .c-show::before{content:"בלוח · ";font-weight:600}
+  .pv-act-it{border-inline-start:4px solid var(--ink)}
+  .chip.pv-act.pv-act-unclear{border:2px dashed var(--accent)}
+  .pv-act-tag{display:inline-block;font-size:11px;font-weight:600;border-radius:5px;padding:0 5px;background:var(--ink);color:var(--card)}
+  .pv-act-warn{margin-top:7px;padding-top:6px;border-top:1px dashed var(--line);font-size:12.5px;overflow-wrap:anywhere}
+  .pv-act-note{margin:0 0 10px;font-size:12.5px}
   .pv-day-row{grid-column:1/-1;padding:8px 6px;border-bottom:1px solid var(--line);background:var(--bg,transparent)}
   .pv-day-row .pv-day,.agenda .pv-day{margin:0}
   .agenda .pv-day{margin:6px 0 10px}
@@ -1303,11 +1312,15 @@ window.ProposalsLogic = (function () {
   function previewCalendar(rows, key, opts) {
     opts = opts || {};
     if (PREVIEW_MONTHS.indexOf(key) === -1) { key = PREVIEW_MONTHS[0]; }
-    var props = (rows || []).filter(function (r) { return r.section !== "gap" && isIsoDate(r.date); });
+    var moved = opts.transferred || {};
+    var props = (rows || []).filter(function (r) { return r.section !== "gap" && isIsoDate(r.date) && !moved[r.id]; });
     var top = {};
     previewShowCards(rows || []).forEach(function (c) { c.top.concat(c.alt).forEach(function (r) { top[r.id] = 1; }); });
     var byDay = {};
     props.forEach(function (r) { if (monthKey(r.date) === key) { (byDay[r.date] = byDay[r.date] || []).push(r); } });
+    var actsByDay = {};
+    (opts.activities || []).forEach(function (a) { if (monthKey(a.date) === key) { (actsByDay[a.date] = actsByDay[a.date] || []).push(a); } });
+
     var order = function (a, b) {
       return pvCatOrder(a) - pvCatOrder(b) || (a.show < b.show ? -1 : a.show > b.show ? 1 : (a.venue < b.venue ? -1 : 1));
     };
@@ -1321,6 +1334,7 @@ window.ProposalsLogic = (function () {
         c.hidden = day.length - c.items.length;
         c.conflicts = pvDayConflicts(c.items);
         c.all_conflicts = pvDayConflicts(day);
+        c.activities = c.inMonth ? actsByDay[c.iso] || [] : [];
         shownTotal += c.items.length; hiddenTotal += c.hidden;
       });
     });
@@ -1330,6 +1344,95 @@ window.ProposalsLogic = (function () {
     month.prev = i > 0 ? PREVIEW_MONTHS[i - 1] : "";
     month.next = i < PREVIEW_MONTHS.length - 1 ? PREVIEW_MONTHS[i + 1] : "";
     return month;
+  }
+
+  /* ---- existing activities (Raaya and Eran, 30.11.2026): DISPLAY ONLY ----------------------------
+     What is already on the activity board, shown in the proposals calendar apart from the proposals.
+     Read with the viewer's own monday session (the widget's SDK), like every other read here: no
+     token in the app, and a viewer without access to the activity board simply gets the proposals
+     without it. Nothing here blocks, ranks or changes a proposal: the blocking rules stay ENGINE's
+     and the transfer's. Same label maps as ENGINE's normaliser (activity_maps of the cycle config). */
+  var ACTIVITY_BOARD_ID = "1150361728";
+  var ACTIVITY_RANGE = ["2027-01-01", "2027-06-30"];
+  var ACTIVITY_COLS = ["date4", "status3", "status", "link_to____________8", "hour_mm1sy0d4", "hour_mm1sf7sr", "h_transfer_key"];
+  var ACTIVITY_TYPE_KIND = { "פתוחה": "show", "מכור": "show", "פרינג'": "show", "החממה": "show", "הצגה": "show",
+    "חזרות": "rehearsal", "גנרלית": "rehearsal", "טכני": "other", "צילומי סטילס": "other", "צילומי וידיאו": "other",
+    "התנדבות": "other", "אירוע": "other" };
+  var ACTIVITY_STATUS_STATE = { "מתוכננת": "scheduled", "סגורה": "scheduled", "רפרטואר": "scheduled",
+    "הסתיימה": "completed", "בוטלה": "cancelled" };
+  var ACTIVITY_KIND_LABEL = { show: "הצגה", rehearsal: "חזרה", other: "פעילות", unknown: "סוג לא מסווג" };
+  var ACTIVITY_CANCELLED_GROUPS = ["הצגות שבוטלו", "ארכיון"];
+  var ACTIVITY_UNKNOWN_PEOPLE = "המשתתפים בפעילות אינם ידועים למערכת, ולכן לא נבדקה התנגשות במשתתפים. " +
+    "לפני העברה יש לבדוק. בדיקת ההתנגשויות של ההעברה רצה בכל מקרה.";
+
+  function activityQuery() {
+    return assertReadOnly(
+      "query ($board: [ID!], $cols: [String!], $cursor: String) {" +
+      " boards (ids: $board) { id items_page (limit: 200, cursor: $cursor, query_params: {rules: [{column_id: \"date4\"," +
+      " compare_value: [\"" + ACTIVITY_RANGE[0] + "\", \"" + ACTIVITY_RANGE[1] + "\"], operator: between}]}) { cursor items { id name" +
+      " group { title } column_values (ids: $cols) { id text ... on BoardRelationValue { display_value linked_item_ids } } } } } }");
+  }
+
+  /** monday's hour text ("08:30 PM") -> "20:30"; anything else as it is. 24h reads the same in RTL. */
+  function activityHour(text) {
+    var m = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(String(text || "").trim());
+    if (!m) { return String(text || "").trim(); }
+    var h = Number(m[1]) % 12 + (m[3].toUpperCase() === "PM" ? 12 : 0);
+    return (h < 10 ? "0" : "") + h + ":" + m[2];
+  }
+
+  /** "cid:<candidate_id>|run:<run_id>" (CALENDAR H) -> candidate_id, or "" */
+  function activityCid(key) {
+    var m = /^cid:(.+?)\|run:/.exec(String(key || "").trim());
+    return m ? m[1] : "";
+  }
+
+  /** One activity item -> {id, name, date, type, kind, state, venue, venueIds, start, end, cid, group, groupCancelled}.
+   *  state: "scheduled" | "completed" | "cancelled" (by the status, as ENGINE reads it: empty = scheduled). */
+  function normaliseActivityItem(it) {
+    var cv = function (id) { var c = ((it && it.column_values) || []).filter(function (x) { return x && x.id === id; })[0]; return c || {}; };
+    var t = function (id) { var c = cv(id); return String(c.text == null ? "" : c.text).trim(); };
+    var type = t("status3"), status = t("status"), venueCell = cv("link_to____________8");
+    var group = String(((it || {}).group || {}).title || "");
+    return { id: String(it.id), name: String(it.name || "").trim(), date: t("date4"), type: type,
+             kind: Object.prototype.hasOwnProperty.call(ACTIVITY_TYPE_KIND, type) ? ACTIVITY_TYPE_KIND[type] : "unknown",
+             status: status, state: Object.prototype.hasOwnProperty.call(ACTIVITY_STATUS_STATE, status) ? ACTIVITY_STATUS_STATE[status] : "scheduled",
+             venue: String(venueCell.display_value || venueCell.text || "").trim(),
+             venueIds: (venueCell.linked_item_ids || []).map(String),
+             start: activityHour(t("hour_mm1sy0d4")), end: activityHour(t("hour_mm1sf7sr")), cid: activityCid(t("h_transfer_key")),
+             group: group, groupCancelled: ACTIVITY_CANCELLED_GROUPS.indexOf(group) !== -1 };
+  }
+
+  /** The activities to show and the proposals they replace.
+   *  - a cancelled activity (status "בוטלה") is not shown; an activity whose status is not cancelled but whose
+   *    group says so is shown, tagged (ENGINE still reads it as scheduled: the status decides, not the group);
+   *  - the same item twice (a paging overlap) is shown once;
+   *  - an activity transferred from a proposal (its key names the proposal) REPLACES that proposal in the
+   *    calendar: the proposal is listed under `transferred` and must not be drawn a second time.
+   *  rows: the preview rows (keys may end in "|cond"). Returns {activities, transferred: {row id: activity}}. */
+  function mergeActivities(rows, items) {
+    var seen = {}, acts = [];
+    (items || []).forEach(function (a) {
+      if (!a || seen[a.id] || !isIsoDate(a.date) || a.state === "cancelled") { return; }
+      seen[a.id] = 1;
+      acts.push(a);
+    });
+    var byCid = {};
+    acts.forEach(function (a) { if (a.cid) { byCid[a.cid] = a; } });
+    var transferred = {};
+    (rows || []).forEach(function (r) {
+      var k = String(r.key || "").replace(/\|cond$/, "");
+      if (r.section !== "gap" && k && byCid[k]) { transferred[r.id] = byCid[k]; }
+    });
+    acts.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.start < b.start ? -1 : a.start > b.start ? 1 : (a.name < b.name ? -1 : 1)); });
+    return { activities: acts, transferred: transferred };
+  }
+
+  /** A proposal on a day that has activities: a WARNING only (no level, no score, no block). */
+  function activityWarnings(r, dayActs) {
+    return (dayActs || []).map(function (a) {
+      return { activity: a, sameVenue: !!(a.venue && r.venue && a.venue === r.venue) };
+    });
   }
 
   /** Where the calendar opens: the first cycle month with a shown proposal. */
@@ -1354,6 +1457,9 @@ window.ProposalsLogic = (function () {
     PREVIEW_BOARD_ID: PREVIEW_BOARD_ID, PREVIEW_TITLE: PREVIEW_TITLE, PREVIEW_KIND: PREVIEW_KIND,
     PREVIEW_DATA_DATE: PREVIEW_DATA_DATE, PREVIEW_LEVELS: PREVIEW_LEVELS,
     PREVIEW_COLS: PREVIEW_COLS, isPreviewBoard: isPreviewBoard, previewQuery: previewQuery,
+    ACTIVITY_BOARD_ID: ACTIVITY_BOARD_ID, ACTIVITY_COLS: ACTIVITY_COLS, ACTIVITY_KIND_LABEL: ACTIVITY_KIND_LABEL,
+    ACTIVITY_UNKNOWN_PEOPLE: ACTIVITY_UNKNOWN_PEOPLE, activityQuery: activityQuery, activityCid: activityCid,
+    normaliseActivityItem: normaliseActivityItem, activityHour: activityHour, mergeActivities: mergeActivities, activityWarnings: activityWarnings,
     normalisePreviewItem: normalisePreviewItem, previewSections: previewSections, previewSummary: previewSummary,
     PREVIEW_TOP: PREVIEW_TOP, PREVIEW_TARGETS: PREVIEW_TARGETS, previewShowCards: previewShowCards,
     previewTargetsSummary: previewTargetsSummary, pvPickTop: pvPickTop, pvPeopleFlag: pvPeopleFlag, pvLevelRank: pvLevelRank,
@@ -1907,6 +2013,8 @@ window.ProposalsLogic = (function () {
 
   function pvFlags(r, withConflict) {
     var h = "";
+    var moved = pv.acts && pv.acts.transferred[r.id];
+    if (moved) { h += ' <span class="pv-act-tag">הועבר ללוח הפעילות</span>'; }
     if (r.section === "ok" && r.level !== L.PREVIEW_LEVELS[0].label) {
       h += ' <span class="pv-tag pv-gap">' + esc(L.pvPeopleFlag(r)) + "</span>";
     }
@@ -2086,7 +2194,31 @@ window.ProposalsLogic = (function () {
   /* 29.11.2026, after "אתי וקנין in ממתקה": every line that names a person also names the show the
      person belongs to; "לא זמין" and "לא ענה" are separate lines with the names; the venue conflict
      comes last and names other SHOWS only, never people. */
-  function pvDayItem(r, conflicts) {
+  function pvActWarn(r, dayActs) {
+    var w = L.activityWarnings(r, dayActs);
+    if (!w.length) { return ""; }
+    return '<div class="pv-act-warn"><span class="pv-act-tag">פעילות מקבילה</span> ' + w.map(function (x) {
+      return esc("באותו ערב בלוח הפעילות: " + x.activity.name + (x.activity.venue ? " (" + x.activity.venue + ")" : "") +
+                 (x.sameVenue ? ". באותו אולם." : "."));
+    }).join(" ") + " " + esc(L.ACTIVITY_UNKNOWN_PEOPLE) + " הרמה והניקוד של ההצעה לא השתנו.</div>";
+  }
+  function pvActItem(a) {
+    var lines = [];
+    lines.push("סוג: " + (a.type || "לא צוין") + " (" + L.ACTIVITY_KIND_LABEL[a.kind] + ")");
+    if (a.venue) { lines.push("אולם: " + a.venue); }
+    if (a.start || a.end) { lines.push("שעה: " + (a.start || "?") + (a.end ? " עד " + a.end : "")); }
+    lines.push("סטטוס: " + (a.status || "לא מולא (נקרא כמתוכננת)"));
+    var tags = "";
+    if (a.cid) { tags += ' <span class="pv-tag pv-ok">הועבר מהצעת שיבוץ</span>'; }
+    if (a.groupCancelled) {
+      tags += ' <span class="pv-tag pv-gap">אי-התאמה: בקבוצה "' + esc(a.group) + '", אבל הסטטוס לא "בוטלה"</span>';
+      lines.push("לא ברור אם הפעילות בוטלה: הקבוצה אומרת שכן, עמודת הסטטוס לא. ENGINE וההעברה קוראים לפי הסטטוס, " +
+                 "כלומר כפעילה. כדאי לעדכן את הסטטוס בלוח הפעילות.");
+    }
+    return '<div class="pv-it pv-act-it"><div class="pv-it-h"><span class="pv-act-tag">בלוח הפעילות</span> <b class="pv-it-show">' + esc(a.name) + "</b>" + tags + "</div>" +
+      '<div class="pv-it-body">' + esc(lines.join("\n")) + "</div></div>";
+  }
+  function pvDayItem(r, conflicts, dayActs) {
     var cat = pvCatOf(r);
     var cf = conflicts.filter(function (x) { return x.venue === r.venue && x.shows.indexOf(r.show) !== -1; })[0];
     var ppl = pvPeopleOf(r);
@@ -2103,7 +2235,7 @@ window.ProposalsLogic = (function () {
     var html = '<div class="pv-it"><div class="pv-it-h"><b class="pv-it-show">' + esc(r.show) + '</b> <span class="pv-tagcat ' + cat.cls + '">' +
       esc(cat.label) + "</span>" + (head.length ? ' <span class="pv-it-count">' + esc(head.join(" · ")) + "</span>" : "") + "</div>" +
       '<div class="pv-it-body">' + esc(lines.join("\n")) + "</div>";
-    html += pvPeopleHtml(r);
+    html += pvPeopleHtml(r) + pvActWarn(r, dayActs);
     if (r.warnings) {
       html += '<div class="pv-it-warn">' + String(r.warnings).split("\n").filter(Boolean)
         .map(function (w) { return "<div>אזהרה (" + esc(r.show) + "): " + esc(w) + "</div>"; }).join("") + "</div>";
@@ -2115,7 +2247,7 @@ window.ProposalsLogic = (function () {
     return html + "</div>";
   }
   /* the items of one section, with a sub-heading per level (category) and its count */
-  function pvDayGroup(list, conflicts) {
+  function pvDayGroup(list, conflicts, dayActs) {
     var out = "", last = null;
     list.forEach(function (r) {
       var cat = pvCatOf(r);
@@ -2124,7 +2256,7 @@ window.ProposalsLogic = (function () {
         var n = list.filter(function (x) { return pvCatOf(x).key === cat.key; }).length;
         out += '<div class="pv-grp">' + esc(cat.label) + " (" + n + ")</div>";
       }
-      out += pvDayItem(r, conflicts);
+      out += pvDayItem(r, conflicts, dayActs);
     });
     return out;
   }
@@ -2140,20 +2272,26 @@ window.ProposalsLogic = (function () {
       '<div class="count">' + c.day_rows.length + " הצעות ביום (" + shown.length + " מובילות, " + more.length + " חלופות). " +
       "הצעות ראשוניות בלבד. אין כאן אישור, שינוי או העברה ליומן הפעילות.</div>" +
       (lv ? '<div class="pv-lvls">' + lv + "</div>" : "");
+    if (c.activities && c.activities.length) {
+      html += "<h4>כבר בלוח הפעילות (" + c.activities.length + ")</h4>" +
+        '<div class="count pv-act-note">פעילויות שכבר נמצאות בלוח הפעילות. אינן הצעות, ואי אפשר לבחור אותן כאן.</div>' +
+        c.activities.map(pvActItem).join("");
+    }
     if (c.all_conflicts.length) {
       html += '<div class="pv-gapline">התנגשויות ביום הזה (אותו אולם, כמה הצגות): ' +
         esc(c.all_conflicts.map(function (x) { return x.venue + ": " + x.shows.join(", "); }).join(" · ")) + "</div>";
     }
     html += "<h4>" + (pv.calAll ? "כל ההצעות ביום" : "הצעות מובילות ביום") + " (" + shown.length + ")</h4>" +
-      (shown.length ? pvDayGroup(shown, c.all_conflicts) : '<div class="note">אין הצעות מובילות ביום הזה.</div>');
+      (shown.length ? pvDayGroup(shown, c.all_conflicts, c.activities) : '<div class="note">אין הצעות מובילות ביום הזה.</div>');
     if (more.length) {
-      html += "<h4>חלופות נוספות ביום (" + more.length + ")</h4>" + pvDayGroup(more, c.all_conflicts);
+      html += "<h4>חלופות נוספות ביום (" + more.length + ")</h4>" + pvDayGroup(more, c.all_conflicts, c.activities);
     }
     return html + "</div>";
   }
   function pvRenderCal(rows) {
     if (!pv.month) { pv.month = L.previewFirstMonth(rows, pv.calAll); }
     var m = L.previewCalendar(rows, pv.month, { all: pv.calAll, holidays: window.ProposalsHolidays,
+                                                activities: pv.acts ? pv.acts.activities : [], transferred: pv.acts ? pv.acts.transferred : {},
                                                 today: todayIso(), zmanim: window.ProposalsZmanim });
     pv.month = m.key;
     var sel = null;
@@ -2164,7 +2302,7 @@ window.ProposalsLogic = (function () {
       var weekSel = null;
       week.forEach(function (c) {
         if (c.inMonth && c.iso === pv.day) { sel = c; weekSel = c; }
-        if (c.inMonth && (c.day_rows.length || c.holiday)) { days.push(c); }
+        if (c.inMonth && (c.day_rows.length || c.holiday || c.activities.length)) { days.push(c); }
         grid += '<div class="cal-day' + dayClass(c) + (c.iso === pv.day ? " sel" : "") + '" role="gridcell"' +
           (c.inMonth ? ' tabindex="0" data-pv-day="' + c.iso + '" aria-expanded="' + (c.iso === pv.day) + '"' : "") +
           ' aria-label="' + esc(L.longDate(c.iso)) + '">' +
@@ -2182,7 +2320,8 @@ window.ProposalsLogic = (function () {
     var legend = '<div class="cal-legend">' + L.PREVIEW_CATS.map(function (c) {
       return '<span><span class="sw ' + c.cls + '"' + (c.key === "cond" ? ' style="border:1.5px dashed var(--accent)"' : "") + "></span>" + esc(c.label) + "</span>";
     }).join("") + '<span><span class="sw" style="background:var(--hol)"></span>חג</span>' +
-      '<span><span class="pv-cf">התנגשות</span> אותו אולם ותאריך לכמה הצגות</span></div>';
+      '<span><span class="pv-cf">התנגשות</span> אותו אולם ותאריך לכמה הצגות</span>' +
+      '<span><span class="chip pv-act" style="display:inline-block;width:auto;padding:0 6px">בלוח</span> פעילות שכבר בלוח הפעילות</span></div>';
     el("pv-body").innerHTML =
       '<div class="count" style="margin-bottom:10px">יומן ההצעות הראשוניות, ינואר עד יוני 2027. אלה הצעות בלבד: שום הופעה לא שובצה ולא אושרה. ' +
       (pv.calAll ? "מוצגות כל ההצעות." : "מוצגות ההצעות המובילות בלבד, כמו בכרטיסי ההצגות.") +
@@ -2194,6 +2333,7 @@ window.ProposalsLogic = (function () {
       '<span class="count">' + m.shown + " מוצגות" + (m.hidden ? " · " + m.hidden + " חלופות נוספות בחודש" : "") + "</span>" +
       '<span class="grow"></span><button data-pv-all="1">' + (pv.calAll ? "הצעות מובילות בלבד" : "הצג גם חלופות נוספות") + "</button></div>" +
       (m.covered ? "" : '<div class="cal-note">אין נתוני חגים לחודש הזה, ולכן חגים אינם מסומנים בו.</div>') +
+      (pv.actsError ? '<div class="cal-note">' + esc(pv.actsError) + "</div>" : "") +
       grid + agenda + legend + "</section>";
     if (sel && pv.scrollToDay) {
       pv.scrollToDay = false;
@@ -2203,14 +2343,24 @@ window.ProposalsLogic = (function () {
   }
   /* the chips of a day. Collapsed: the shown proposals up to CAL_MAX_CHIPS and a "+N" button.
      Expanded (pv.expanded[iso]): every proposal of the day, alternatives marked, inside the cell. */
+  function pvActChip(a) {
+    var unclear = a.groupCancelled;
+    return '<span class="chip pv-chip pv-act' + (unclear ? " pv-act-unclear" : "") + '" title="' +
+      esc("בלוח הפעילות: " + a.name + (a.venue ? " · " + a.venue : "") + (a.start ? " · " + a.start : "") +
+          (unclear ? " · אי-התאמה: בקבוצת " + a.group + " אבל הסטטוס אינו בוטלה" : "")) + '">' +
+      '<span class="c-show">' + esc(a.name) + '</span><span class="c-meta">' +
+      esc(unclear ? "לא ברור אם בוטלה" : (a.venue || a.type || "")) + "</span></span>";
+  }
   function pvCellChips(c, agenda) {
     if (!c.inMonth) { return ""; }
+    var acts = (c.activities || []).map(pvActChip).join("");
+
     var open = !!pv.expanded[c.iso];
     var alts = c.day_rows.filter(function (r) { return c.items.indexOf(r) === -1; });
     var list = open ? c.items.concat(alts) : (agenda ? c.items : c.items.slice(0, L.CAL_MAX_CHIPS));
     var rest = c.items.length - (open || agenda ? c.items.length : Math.min(c.items.length, L.CAL_MAX_CHIPS));
     var hid = rest + (open ? 0 : alts.length);
-    var html = list.map(function (r) {
+    var html = acts + list.map(function (r) {
       var chip = pvChip(r, c.conflicts.concat(open ? c.all_conflicts : []));
       return c.items.indexOf(r) === -1 ? chip.replace('class="chip pv-chip ', 'class="chip pv-chip pv-alt ') : chip;
     }).join("");
@@ -2256,10 +2406,39 @@ window.ProposalsLogic = (function () {
       pvFill("pv-venue", L.distinct(props, "venue"));
       pvFill("pv-level", L.distinct(props, "level"));
       pvRender();
+      return pvLoadActivities();
     }).catch(function () {
       pv.loading = false;
       el("pv-body").innerHTML = '<div class="note bad"><b>אין גישה לבורד התצוגה הראשונית, או שהקריאה נכשלה.</b><br>' +
         "התצוגה זמינה רק למי שהבורד שותף איתו. האפליקציה לא ביצעה שום שינוי.</div>";
+    });
+  }
+
+  /* existing activities: read after the proposals, so a viewer without access to the activity board still
+     gets the proposals. Read only, the viewer's own session, the same read guard as every query. */
+  function pvLoadActivities() {
+    var items = [], cursor = null, guard = 0;
+    pv.acts = null; pv.actsError = "";
+    function page() {
+      return apiRead(L.activityQuery(), { board: [L.ACTIVITY_BOARD_ID], cols: L.ACTIVITY_COLS, cursor: cursor })
+        .then(function (res) {
+          var b = (((res.data || {}).boards) || [])[0];
+          if (!b || String(b.id) !== L.ACTIVITY_BOARD_ID) { throw new Error("no access to the activity board"); }
+          var p = b.items_page || { items: [], cursor: null };
+          items = items.concat(p.items || []);
+          cursor = p.cursor;
+          if (cursor && ++guard < 10) { return page(); }
+          if (cursor) { throw new Error("the activity board answered more pages than expected"); }
+          return items;
+        });
+    }
+    return page().then(function (raw) {
+      pv.acts = L.mergeActivities(pv.rows, raw.map(L.normaliseActivityItem));
+      pvRender();
+    }).catch(function () {
+      pv.acts = null;
+      pv.actsError = "לא ניתן לקרוא את לוח הפעילות (אין הרשאה לבורד, או שהקריאה נכשלה). ההצעות מוצגות בלי הפעילויות הקיימות.";
+      pvRender();
     });
   }
 
