@@ -284,7 +284,7 @@
   <span class="count" id="count"></span>
   <span class="tabs" id="tabs" hidden>
     <button id="tab-main" aria-pressed="true">הצעות</button>
-    <button id="tab-preview" aria-pressed="false">תצוגה ראשונית 2027</button>
+    <button id="tab-preview" aria-pressed="false">תצוגה ראשונית</button>
   </span>
   <button id="refresh">רענון</button>
 </header>
@@ -316,6 +316,7 @@
 <details class="filters-wrap" id="filters-wrap" hidden>
 <summary>סינון ומיון</summary>
 <div class="filters" id="filters">
+  <label>מחזור <select id="f-cycle"></select></label>
   <label>הצגה <select id="f-show"><option value="">הכל</option></select></label>
   <label>סטטוס <select id="f-status"><option value="">הכל</option></select></label>
   <label>בחירה <select id="f-selection"><option value="">הכל</option></select></label>
@@ -573,7 +574,7 @@ var ENGINE_ACTIVITY_MAPS = {
   "הצגות שבוטלו"
  ]
 };
-var CALENDAR_TARGET_CONFIG = {"target_rule":{"enabled":true,"shows_board":"1150354634","target_column":"numeric_mm6pctjj","count_activity_keys":true,"count_ledger":true,"count_transferred_proposals":true,"count_pending_approvals":false,"count_linked_activities":false,"activity_statuses_not_counted":["בוטלה","רפרטואר"],"linked_activity_statuses_counted":["מתוכננת","סגורה","הסתיימה",""],"show_link_column":"h_show_link","cycle_ranges":{"CYCLE-2027-01":["2027-01-01","2027-06-30"]},"show_link_read_verified":false},"activity_columns":{"date":"date4","venue":"link_to____________8","status":"status","event_type":"status3","notes":"text","start":"hour_mm1sy0d4","end":"hour_mm1sf7sr"},"activity_key_column":"h_transfer_key"};
+var CALENDAR_TARGET_CONFIG = {"target_rule":{"enabled":true,"shows_board":"1150354634","target_column":"numeric_mm6pctjj","count_activity_keys":true,"count_ledger":true,"count_transferred_proposals":true,"count_pending_approvals":false,"count_linked_activities":false,"activity_statuses_not_counted":["בוטלה","רפרטואר"],"linked_activity_statuses_counted":["מתוכננת","סגורה","הסתיימה",""],"show_link_column":"h_show_link","cycle_ranges":{"CYCLE-2027-01":["2027-01-01","2027-06-30"]},"show_link_read_verified":false,"cycle_source":{"enabled":false,"board":"5106648333","cycle_column":"cycle","start_column":"start","end_column":"end","state_column":"TODO_cycle_state_column_id","approved_labels":["מאושר"],"cycle_id_prefix":"CYCLE-"},"cycle_ranges_fallback":false},"activity_columns":{"date":"date4","venue":"link_to____________8","status":"status","event_type":"status3","notes":"text","start":"hour_mm1sy0d4","end":"hour_mm1sf7sr"},"activity_key_column":"h_transfer_key"};
 // H: the cycle target of a show. A proposal may not be approved for transfer
 // when the approved performances of the same show in the same cycle already
 // reached the show's target ("יעד מופעים במחזור", shows board numeric_mm6pctjj).
@@ -607,7 +608,17 @@ var CALENDAR_TARGET_CONFIG = {"target_rule":{"enabled":true,"shows_board":"11503
 //   count_linked_activities    (default off, ENGINE EN-02 rules) a hand-made
 //                              activity linked to the show through show_link_column,
 //                              type "show", status in linked_activity_statuses_counted,
-//                              with a venue, dated inside cycle_ranges[cycle]
+//                              with a venue, dated inside the cycle's range
+//
+// The cycle (8.12.2026, no typed ranges for a new cycle): with cycle_source.enabled the
+// range is read at run time from the cycle's control item on the tracking board: the
+// code is the candidate's cycle id without cycle_id_prefix ("CYCLE-TEST-2027-07" ->
+// "TEST-2027-07"); exactly one item of the board must carry it in cycle_column, its
+// state_column must be one of approved_labels ("מאושר"), start/end its date columns.
+// Anything else blocks with the reason (a closed or unapproved cycle, no control item,
+// two of them, a proposal outside the cycle's dates). This gate applies to every
+// transfer while the source is on, with or without a target. cycle_ranges (typed in the
+// config) is used only when cycle_source is off and cycle_ranges_fallback is not false.
 //
 // Decision:
 //   off         the rule is switched off
@@ -631,7 +642,12 @@ var TARGET_RULE_DEFAULTS = {
   activity_statuses_not_counted: ["בוטלה", "רפרטואר"],
   linked_activity_statuses_counted: ["מתוכננת", "סגורה", "הסתיימה", ""],
   show_link_column: "",
-  cycle_ranges: {}
+  cycle_ranges: {},
+  // 8.12.2026: the cycle's control item (see the head of this file). null = off
+  cycle_source: null,
+  // the typed cycle_ranges, used only when cycle_source is off. An absent key keeps the old behaviour;
+  // the TEST and production configs set it to false
+  cycle_ranges_fallback: true
 };
 // Make SearchRecord returns at most this many records (build_blueprint.py pins 100).
 // A full page may hide more: fail closed.
@@ -676,11 +692,54 @@ function keyCandidate(raw) {
   return m ? m[1] : "";
 }
 
-// Code module 85 in Make: the text the reads are pre-filtered by.
+// The cycle's code on the tracking board, from the candidate's cycle id ("" when it does not carry the prefix).
+function tCycleCode(cycleId, prefix) {
+  var c = tStr(cycleId), pre = prefix == null ? "CYCLE-" : String(prefix);
+  return c.indexOf(pre) === 0 && c.length > pre.length ? c.slice(pre.length) : "";
+}
+
+// Code module 85 in Make: the text the reads are pre-filtered by, and the code the control item is read by.
 function targetNeedle(input) {
   var p = parseCandidateId(input && input.cid);
-  return p ? { ok: true, needle: ":" + p.cycle_id + ":" + p.show_id + ":", show_id: p.show_id, cycle_id: p.cycle_id }
-           : { ok: false, needle: TARGET_NO_MATCH, show_id: "0", cycle_id: "" };
+  var code = p ? tCycleCode(p.cycle_id, input && input.cycle_prefix) : "";
+  return p ? { ok: true, needle: ":" + p.cycle_id + ":" + p.show_id + ":", show_id: p.show_id, cycle_id: p.cycle_id,
+               cycle_code: code || TARGET_NO_MATCH }
+           : { ok: false, needle: TARGET_NO_MATCH, show_id: "0", cycle_id: "", cycle_code: TARGET_NO_MATCH };
+}
+
+// The cycle's range from its control item (cycle_source), read by CycleControl (items_page_by_column_values on
+// the tracking board, cycle_column = code). -> {ok: true, range: [start, end], code} | {ok: false, message}
+function cycleFromControl(rule, me, data) {
+  var src = rule.cycle_source || {};
+  var code = tCycleCode(me.cycle_id, src.cycle_id_prefix);
+  var cyc = code || me.cycle_id;
+  function no(msg) { return { ok: false, message: msg + ". אין העברה בלי מחזור מאושר." }; }
+  if (!code) { return no("מזהה המחזור בהצעה (" + me.cycle_id + ") אינו בפורמט של המנוע, ולכן פריט הבקרה של המחזור לא ידוע"); }
+  var d = tObj(data);
+  var page = d && d.items_page_by_column_values;
+  if (!page || !Array.isArray(page.items)) { return no("פריט הבקרה של המחזור " + cyc + " לא נקרא מלוח המעקב"); }
+  if (page.cursor) { return no("יותר מדי פריטים בלוח המעקב למחזור " + cyc + " לקריאה אחת"); }
+  var mine = page.items.filter(function (it) {
+    return tCell(it, src.cycle_column) === code && !(it.board && tStr(it.board.id) && tStr(it.board.id) !== tStr(src.board));
+  });
+  if (!mine.length) { return no("לא נמצא פריט בקרה למחזור " + cyc + " בלוח המעקב"); }
+  if (mine.length > 1) {
+    return no("נמצאו " + mine.length + " פריטי בקרה למחזור " + cyc + " בלוח המעקב (" +
+              mine.map(function (it) { return tStr(it.id); }).join(", ") + "). צריך פריט אחד בלבד");
+  }
+  var st = tCell(mine[0], src.state_column);
+  if ((src.approved_labels || []).indexOf(st) === -1) {
+    return no("המחזור " + cyc + " אינו מאושר (מצב: " + (st || "ריק") + "). העברה מותרת רק במחזור במצב '" +
+              ((src.approved_labels || [])[0] || "מאושר") + "'");
+  }
+  var s = tCell(mine[0], src.start_column).slice(0, 10), e = tCell(mine[0], src.end_column).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e) || s > e) {
+    return no("תאריכי ההתחלה והסיום של המחזור " + cyc + " בפריט הבקרה חסרים או שגויים");
+  }
+  if (me.date < s || me.date > e) {
+    return no("תאריך ההצעה " + hebDate(me.date) + " מחוץ לטווח המחזור " + cyc + " (" + hebDate(s) + " עד " + hebDate(e) + ")");
+  }
+  return { ok: true, range: [s, e], code: code };
 }
 
 function tCell(item, id) {
@@ -868,6 +927,16 @@ function countTowardTarget(input) {
   if (!me) { return fail("מזהה ההצעה אינו בפורמט של המנוע, ולכן ההצגה והמחזור לא ידועים"); }
   out.show_id = me.show_id;
   out.cycle_id = me.cycle_id;
+  // the cycle: from its approved control item when the source is on (blocks with its own reason), else typed
+  var cycleRange;
+  if (rule.cycle_source && rule.cycle_source.enabled === true) {
+    var cy = cycleFromControl(rule, me, input.cycle_data);
+    if (!cy.ok) { out.decision = "unreadable"; out.message = cy.message; return out; }
+    cycleRange = cy.range;
+    out.cycle_range = cy.range;
+  } else if (rule.cycle_ranges_fallback !== false) {
+    cycleRange = (rule.cycle_ranges || {})[me.cycle_id];
+  }
   var rel = (input.show_relation_ids || []).map(String);
   if (rel.length && rel.indexOf(me.show_id) === -1) {
     out.warnings.push("ההצגה המקושרת בהצעה (" + rel.join(", ") + ") שונה מההצגה במזהה ההצעה (" + me.show_id +
@@ -946,7 +1015,7 @@ function countTowardTarget(input) {
 
   // 4  hand-made activities linked to the show (ENGINE EN-02), off by default
   if (rule.count_linked_activities) {
-    var range = (rule.cycle_ranges || {})[me.cycle_id];
+    var range = cycleRange;
     if (!rule.show_link_column || !range || range.length !== 2) {
       return fail("ספירת פעילויות ידניות מופעלת בלי עמודת קישור או בלי טווח המחזור " + me.cycle_id);
     }
@@ -1359,6 +1428,50 @@ window.ProposalsLogic = (function () {
     });
   }
 
+  /* ---- Cycles on the proposals board (7.12.2026) ------------------------------------------------------
+   * The group holds the rows of more than one cycle (the 14 rows of 2026 and the 2027 run share it). The tab
+   * shows ONE cycle at a time, chosen by the viewer; by default the latest one: the cycle whose proposals reach
+   * the latest date. The cycle of a row is its cycle column; its id is the one its candidate id carries. */
+  function proposalCycles(rows) {
+    var by = {}, order = [];
+    (rows || []).forEach(function (r) {
+      var name = r.cycle || "";
+      if (!by[name]) { by[name] = { name: name, ids: {}, count: 0, maxDate: "", maxRun: "" }; order.push(name); }
+      var c = by[name], id = cycleIdOf(r.candidateId);
+      c.count++;
+      if (id) { c.ids[id] = (c.ids[id] || 0) + 1; }
+      if (isIsoDate(r.date) && r.date > c.maxDate) { c.maxDate = r.date; }
+      if (isIsoDate(r.runDate) && r.runDate > c.maxRun) { c.maxRun = r.runDate; }
+    });
+    return order.map(function (n) {
+      var c = by[n], ids = Object.keys(c.ids).sort(function (a, b) { return c.ids[b] - c.ids[a] || (a < b ? -1 : 1); });
+      return { name: c.name, id: ids[0] || "", count: c.count, maxDate: c.maxDate, maxRun: c.maxRun };
+    }).sort(function (a, b) {
+      return (a.maxDate < b.maxDate ? 1 : a.maxDate > b.maxDate ? -1 : 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) ||
+             (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    });
+  }
+  function defaultCycle(rows) { var c = proposalCycles(rows)[0]; return c ? c.name : ""; }
+  function rowsOfCycle(rows, name) { return (rows || []).filter(function (r) { return (r.cycle || "") === (name || ""); }); }
+  /** the newest ENGINE run date (dd.mm.yyyy) of the proposals of a cycle id, "" when there is none */
+  function cycleRunDate(rows, id) {
+    var best = "";
+    (rows || []).forEach(function (r) { if (id && cycleIdOf(r.candidateId) === id && isIsoDate(r.runDate) && r.runDate > best) { best = r.runDate; } });
+    return best ? +best.slice(8, 10) + "." + +best.slice(5, 7) + "." + best.slice(0, 4) : "";
+  }
+  /** the cycle column's label of a cycle id on the proposals board, "" when no row carries it */
+  function cycleNameOf(rows, id) {
+    var hit = (rows || []).filter(function (r) { return id && cycleIdOf(r.candidateId) === id && r.cycle; })[0];
+    return hit ? hit.cycle : "";
+  }
+  /** ["2027-07", ..., "2027-12"] -> "יולי עד דצמבר 2027" */
+  function monthsText(months) {
+    if (!months || !months.length) { return ""; }
+    var a = months[0], b = months[months.length - 1], ma = HEB_MONTHS[+a.slice(5, 7) - 1], mb = HEB_MONTHS[+b.slice(5, 7) - 1];
+    if (a === b) { return ma + " " + a.slice(0, 4); }
+    return a.slice(0, 4) === b.slice(0, 4) ? ma + " עד " + mb + " " + b.slice(0, 4) : ma + " " + a.slice(0, 4) + " עד " + mb + " " + b.slice(0, 4);
+  }
+
   function sortRows(rows, mode) {
     var copy = (rows || []).slice();
     if (mode === "date") {
@@ -1474,6 +1587,23 @@ window.ProposalsLogic = (function () {
   function shortDate(iso) {
     return /^\d{4}-\d{2}-\d{2}$/.test(String(iso))
       ? String(iso).slice(8, 10) + "/" + String(iso).slice(5, 7) : String(iso || "");
+  }
+
+  /** 9.12.2026: the groups of the proposals board. Every cycle has its own group (ENGINE finds or creates it by
+   *  the cycle name), so the app reads every group except the archive groups of closed cycles ("ארכיון ..."). */
+  function groupsQuery() {
+    return assertReadOnly("query ($board: [ID!]) { boards (ids: $board) { groups { id title } } }");
+  }
+  function liveGroupIds(groups, baseline) {
+    var ids = [];
+    (groups || []).forEach(function (g) {
+      var t = String((g && g.title) || "").replace(/^\s+/, "");
+      if (g && g.id && t.indexOf("ארכיון") !== 0 && ids.indexOf(String(g.id)) === -1) { ids.push(String(g.id)); }
+    });
+    if (baseline && ids.indexOf(baseline) === -1 && (groups || []).some(function (g) { return g && g.id === baseline; })) {
+      ids.unshift(baseline);
+    }
+    return ids;
   }
 
   function proposalsQuery() {
@@ -1786,7 +1916,95 @@ window.ProposalsLogic = (function () {
    * would refuse it anyway. Blank id = the tab is not shown. */
   var PREVIEW_BOARD_ID = "5108626359";
   var PREVIEW_TITLE = "תצוגה ראשונית – לא שיבוץ מאושר";
-  var PREVIEW_DATA_DATE = "29.11.2026";
+  /* ---- The cycle, from the DATA (7.12.2026): no per-cycle constant in this file ------------------------
+   * The cycle of the preview is the one its rows' keys carry (<type>:<CYCLE-ID>:<show>:...). When the board
+   * holds rows of more than one cycle, the latest cycle is shown and the others are left out (never mixed).
+   * Its months are the data's date range (with the cycle range of the transfer config when it has one), its
+   * shows are the shows of its rows, their targets are read now from the shows board, and the data date is
+   * the newest ENGINE run date on the proposals board for that cycle. Set by setPreviewContext. */
+  var PV = { cycleId: "", cycleIds: [], cycleName: "", months: [], range: ["", ""], targets: [], targetsRead: false, dataDate: "" };
+  var CYCLE_ID_RE = /^CYCLE-\d{4}-\d{2}(-\d{2})?$/;
+  /** "<type>:<CYCLE-ID>:..." -> the cycle id, or "" when the key carries none */
+  function cycleIdOf(key) {
+    var p = String(key || "").split(":");
+    return p.length >= 3 && CYCLE_ID_RE.test(p[1]) ? p[1] : "";
+  }
+  /** the show id a key carries (digits only), or "" */
+  function showIdOf(key) {
+    var p = String(key || "").replace(/\|cond$/, "").split(":");
+    return p.length >= 3 && cycleIdOf(key) && /^[0-9]+$/.test(p[2]) ? p[2] : "";
+  }
+  function lastDayOf(mk) {
+    var d = new Date(Date.UTC(+mk.slice(0, 4), +mk.slice(5, 7), 0));
+    return mk + "-" + (d.getUTCDate() < 10 ? "0" : "") + d.getUTCDate();
+  }
+  /** every month from a to b (YYYY-MM), both included */
+  function monthSpan(a, b) {
+    var out = [];
+    if (!isMonthKey(a) || !isMonthKey(b) || a > b) { return out; }
+    for (var k = a; k <= b && out.length < 36; k = addMonths(k, 1)) { out.push(k); }
+    return out;
+  }
+  /** rows (normalised preview rows) -> {cycleId, cycleIds, months, range}. ranges: {cycleId: [start, end]} of the
+   *  transfer config (may be empty): the range wins when it has the cycle, the data's months fill it otherwise. */
+  function previewCycleInfo(rows, ranges) {
+    var ids = {};
+    (rows || []).forEach(function (r) { var c = cycleIdOf(r.key); if (c) { ids[c] = 1; } });
+    var list = Object.keys(ids).sort();
+    var id = list.length ? list[list.length - 1] : "";
+    var mine = previewRowsOfCycle(rows, id);
+    var dates = mine.map(function (r) { return r.date; }).filter(isIsoDate).sort();
+    var range = ((ranges || {})[id] || []).slice(0, 2);
+    var ok = range.length === 2 && isIsoDate(range[0]) && isIsoDate(range[1]) && range[0] <= range[1];
+    if (!ok) { range = dates.length ? [dates[0].slice(0, 7) + "-01", lastDayOf(dates[dates.length - 1].slice(0, 7))] : ["", ""]; }
+    return { cycleId: id, cycleIds: list, range: range, months: range[0] ? monthSpan(range[0].slice(0, 7), range[1].slice(0, 7)) : [] };
+  }
+  /** the rows of one cycle; a row whose key carries no cycle is kept (it cannot belong to another one) */
+  function previewRowsOfCycle(rows, id) {
+    return (rows || []).filter(function (r) { var c = cycleIdOf(r.key); return !c || !id || c === id; });
+  }
+  /** the shows of the rows with their targets. live: {showId: target text} read from the shows board
+   *  (null: not read). Order: the largest target first, then the name. */
+  function previewTargetsFrom(rows, live) {
+    var by = {}, order = [];
+    (rows || []).forEach(function (r) {
+      if (!r.show) { return; }
+      if (!by[r.show]) { by[r.show] = { show: r.show, showId: "" }; order.push(r.show); }
+      if (!by[r.show].showId) { by[r.show].showId = showIdOf(r.key); }
+    });
+    var out = order.map(function (s) {
+      var t = by[s], txt = live && t.showId && Object.prototype.hasOwnProperty.call(live, t.showId) ? String(live[t.showId] == null ? "" : live[t.showId]).trim() : "";
+      var n = /^\d+(\.0+)?$/.test(txt) ? parseInt(txt, 10) : null;
+      return { show: t.show, showId: t.showId, target: n, source: !live ? "unread" : n == null ? "none" : "monday" };
+    });
+    return out.sort(function (a, b) {
+      var ta = a.target == null ? -1 : a.target, tb = b.target == null ? -1 : b.target;
+      return tb - ta || (a.show < b.show ? -1 : a.show > b.show ? 1 : 0);
+    });
+  }
+  /** o: {rows (all preview rows), live (targets map | null; undefined keeps the targets as they are), ranges, dataDate}.
+   *  Returns the rows of the cycle shown. */
+  function setPreviewContext(o) {
+    o = o || {};
+    if (o.rows) {
+      var info = previewCycleInfo(o.rows, o.ranges);
+      PV.cycleId = info.cycleId; PV.cycleIds = info.cycleIds; PV.months = info.months; PV.range = info.range;
+      PV.rows = previewRowsOfCycle(o.rows, info.cycleId);
+    }
+    if (o.live !== undefined || o.rows) {
+      if (o.live !== undefined) { PV.live = o.live; }
+      PV.targets = previewTargetsFrom(PV.rows || [], PV.live === undefined ? null : PV.live);
+      PV.targetsRead = !!PV.live;
+    }
+    if (o.dataDate !== undefined) { PV.dataDate = o.dataDate || ""; }
+    if (o.cycleName !== undefined) { PV.cycleName = o.cycleName || ""; }
+    return PV.rows || [];
+  }
+  function previewContext() {
+    return { cycleId: PV.cycleId, cycleIds: PV.cycleIds.slice(), cycleName: PV.cycleName, months: PV.months.slice(),
+             range: PV.range.slice(), targets: PV.targets.slice(), targetsRead: PV.targetsRead, dataDate: PV.dataDate };
+  }
+  function previewMonths() { return PV.months.slice(); }
   /* the participant match levels of a venue-free proposal, each its own list */
   var PREVIEW_LEVELS = [
     { key: "possible", label: "אפשרי", title: "הצעות אפשריות", note: "כל המשתתפים הרלוונטיים ענו וזמינים." },
@@ -1919,19 +2137,9 @@ window.ProposalsLogic = (function () {
    * proposals do not all fall in one week. One proposal per date. Nothing
    * is chosen, approved or removed: every proposal stays one click away. */
   var PREVIEW_TOP = 5;
-  /* targets as read from monday on 26.11.2026. "decided" = agreed with the
-     theatre but not yet entered in monday: shown, never counted as verified */
-  var PREVIEW_TARGETS = [
-    { show: "מלך הקריוקי", showId: "3352437753", target: 19, source: "monday" },
-    { show: "אנטי אייג'ינג", showId: "1718581968", target: 17, source: "monday" },
-    { show: "ממתקה", showId: "3222372741", target: 14, source: "monday" },
-    { show: "שבבים", showId: "3352425900", target: 13, source: "monday" },
-    { show: "אסתר", showId: "2150717951", target: 8, source: "monday" },
-    { show: "בוז'ולה", showId: "1155996850", target: 8, source: "monday" },
-    { show: "אחינועם ואני", showId: "1330977350", target: 3, source: "monday" },
-    { show: "איפה הילד", showId: "1422727689", target: 1, source: "decided" }];
-  /* the cycle of the preview: the count of a card is of this cycle only (decision ה1, 2.12.2026) */
-  var PREVIEW_CYCLE_ID = "CYCLE-2027-01";
+  /* the shows and their targets come from the data (setPreviewContext, 7.12.2026): the shows of the cycle's
+     rows, each target read now from the shows board. The count of a card is of the data's cycle only (ה1). */
+  function previewTargets(targets) { return targets || PV.targets; }
 
   function pvLevelRank(r) {
     for (var i = 0; i < PREVIEW_LEVELS.length; i++) { if (PREVIEW_LEVELS[i].label === r.level) { return i; } }
@@ -2023,17 +2231,17 @@ window.ProposalsLogic = (function () {
   /** rows (already filtered) -> one card per show, targets first, in target order.
    *  card.top: venue-free proposals where all participants are available.
    *  card.alt: only when there is none of those: proposals to check, marked. */
-  function previewShowCards(rows) {
-    var by = {};
+  function previewShowCards(rows, targets) {
+    var by = {}, T = previewTargets(targets);
     var card = function (show) {
       if (!by[show]) {
-        var t = PREVIEW_TARGETS.filter(function (x) { return x.show === show; })[0];
-        by[show] = { show: show, target: t ? t.target : null, targetSource: t ? t.source : "none",
+        var t = T.filter(function (x) { return x.show === show; })[0];
+        by[show] = { show: show, showId: t ? t.showId : "", target: t ? t.target : null, targetSource: t ? t.source : "none",
                      possible: [], pending: [], review: [], cond: [], gaps: [], blocked: [], unchecked: [], top: [], alt: [], gap: false, gapText: "" };
       }
       return by[show];
     };
-    PREVIEW_TARGETS.forEach(function (t) { card(t.show); });
+    T.forEach(function (t) { card(t.show); });
     rows.forEach(function (r) {
       r.conflictWith = [];
       var c = card(r.show);
@@ -2050,7 +2258,7 @@ window.ProposalsLogic = (function () {
        marks its venue and date as taken, so a later show takes an equal
        alternative when there is one. Only a tie-break: never beats a score. */
     var taken = {};
-    var tOrder = PREVIEW_TARGETS.map(function (t) { return t.show; });
+    var tOrder = T.map(function (t) { return t.show; });
     var pickOrder = cards.slice().sort(function (a, b) {
       return (b.possible.length ? 1 : 0) - (a.possible.length ? 1 : 0) ||
              (tOrder.indexOf(a.show) + 1 || 99) - (tOrder.indexOf(b.show) + 1 || 99);
@@ -2071,10 +2279,8 @@ window.ProposalsLogic = (function () {
       var pd = {};
       c.pending.forEach(function (r) { if (!dates[r.date]) { pd[r.date] = 1; } });
       c.nDates = nDates; c.nPend = Object.keys(pd).length;
-      if (c.targetSource === "decided") {
-        c.gap = true; c.gapText = "היעד הוחלט אך טרם הוזן ב-Monday, ולכן המנוע לא הציע מועדים";
-      } else if (c.target == null) {
-        c.gap = true; c.gapText = "אין יעד מופעים במערכת";
+      if (c.target == null) {
+        c.gap = true; c.gapText = c.targetSource === "unread" ? "היעד לא נקרא מלוח ההצגות" : "אין יעד מופעים במערכת";
       } else if (nDates < c.target) {
         c.gap = true;
         var pendDates = {};
@@ -2099,7 +2305,7 @@ window.ProposalsLogic = (function () {
           .filter(function (x) { return x.show !== c.show; }).map(function (x) { return x.show; });
       });
     });
-    var order = PREVIEW_TARGETS.map(function (t) { return t.show; });
+    var order = T.map(function (t) { return t.show; });
     cards.sort(function (a, b) {
       var ia = order.indexOf(a.show), ib = order.indexOf(b.show);
       return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || (a.show < b.show ? -1 : 1);
@@ -2113,28 +2319,30 @@ window.ProposalsLogic = (function () {
    * transferred from a proposal of this show and cycle (any status but "בוטלה" / "רפרטואר"; a cancelled
    * group frees the slot) and, once the link column exists and its switch is on, hand-made shows linked
    * to the show. Never by name.
-   *   liveTargets: {showId: target text} read now from the shows board (null: not read -> the snapshot)
+   *   liveTargets: {showId: target text} read now from the shows board (null / undefined: the card's own
+   *                target, as setPreviewContext read it; "unread" when the shows board was not read)
    *   rawItems: the activity items of the cycle as read (null: not read -> "set" unknown)
-   * Adds to each card: showId, targetNow, targetFrom ("monday" | "snapshot" | "decided"), setCount, left,
+   * The cycle counted is the data's (setPreviewContext); a cycle range the config does not have is the data's.
+   * Adds to each card: showId, targetNow, targetFrom ("monday" | "none" | "unread"), setCount, left,
    * counted, freed, linkedOn, reached; and redoes the gap against what is LEFT. */
   function previewCardTargets(cards, liveTargets, rawItems, rule) {
     rule = rule || (typeof window !== "undefined" && window.CalendarTargetRule) || null;
+    var cfg = rule ? cycleConfig(rule.CONFIG) : null;
     (cards || []).forEach(function (c) {
-      var t = PREVIEW_TARGETS.filter(function (x) { return x.show === c.show; })[0];
-      c.showId = (t && t.showId) || "";
-      c.targetNow = c.target; c.targetFrom = c.targetSource === "decided" ? "decided" : "snapshot";
-      if (liveTargets && c.showId && Object.prototype.hasOwnProperty.call(liveTargets, c.showId)) {
-        var txt = String(liveTargets[c.showId] == null ? "" : liveTargets[c.showId]).trim();
-        if (/^\d+(\.0+)?$/.test(txt)) { c.targetNow = parseInt(txt, 10); c.targetFrom = "monday"; }
-        else if (c.targetSource !== "decided") { c.targetNow = null; c.targetFrom = "monday"; }
+      var t = PV.targets.filter(function (x) { return x.show === c.show; })[0];
+      c.showId = c.showId || (t && t.showId) || "";
+      c.targetNow = c.target; c.targetFrom = c.targetSource === "unread" ? "unread" : c.target == null ? "none" : "monday";
+      if (liveTargets && c.showId) {
+        var txt = Object.prototype.hasOwnProperty.call(liveTargets, c.showId) ? String(liveTargets[c.showId] == null ? "" : liveTargets[c.showId]).trim() : "";
+        c.targetNow = /^\d+(\.0+)?$/.test(txt) ? parseInt(txt, 10) : null; c.targetFrom = c.targetNow == null ? "none" : "monday";
       }
       c.setCount = null; c.left = null; c.counted = []; c.freed = []; c.duplicates = []; c.linkedOn = false; c.reached = false;
-      if (!rawItems || !rule || !c.showId) { return; }
-      var r = rule.cardTargetCount({ config: rule.CONFIG, show_id: c.showId, cycle_id: PREVIEW_CYCLE_ID,
+      if (!rawItems || !rule || !c.showId || !PV.cycleId) { return; }
+      var r = rule.cardTargetCount({ config: cfg, show_id: c.showId, cycle_id: PV.cycleId,
                                      target: c.targetNow, items: rawItems });
       c.setCount = r.count; c.left = r.left; c.counted = r.counted; c.freed = r.freed; c.linkedOn = r.linked;
       c.duplicates = r.duplicates || [];
-      if (c.targetNow == null || c.targetFrom === "decided") { return; }
+      if (c.targetNow == null) { return; }
       c.reached = c.left === 0;
       c.gap = !c.reached && c.nDates < c.left;
       c.gapText = c.reached ? "" : c.gap ? c.nDates + " מועדים שבהם כל המשתתפים זמינים, מול " + c.left +
@@ -2145,8 +2353,8 @@ window.ProposalsLogic = (function () {
   }
   /** "יעד T · נקבעו S · נותרו L" of a card after previewCardTargets; the parts not known say so. */
   function previewTargetLine(c) {
-    var tgt = c.targetNow == null ? "אין יעד ב-Monday"
-      : "יעד " + c.targetNow + (c.targetFrom === "decided" ? " (הוחלט, טרם הוזן ב-Monday)" : c.targetFrom === "snapshot" ? " (לפי צילום 26.11)" : "");
+    var tgt = c.targetNow != null ? "יעד " + c.targetNow
+      : c.targetFrom === "unread" ? "יעד: לא נקרא (אין גישה ללוח ההצגות)" : "אין יעד ב-Monday";
     if (c.setCount == null) { return tgt + " · נקבעו: לא נקרא (אין גישה ללוח הפעילות)"; }
     return tgt + " · נקבעו " + c.setCount + (c.left == null ? "" : " · נותרו " + c.left);
   }
@@ -2156,13 +2364,23 @@ window.ProposalsLogic = (function () {
     var tr = (rule && rule.CONFIG && rule.CONFIG.target_rule) || {};
     return tr.count_linked_activities && tr.show_link_column ? ACTIVITY_COLS.concat([tr.show_link_column]) : ACTIVITY_COLS.slice();
   }
-  function previewTargetIds() { return PREVIEW_TARGETS.map(function (t) { return t.showId; }).filter(Boolean); }
+  function previewTargetIds() { return PV.targets.map(function (t) { return t.showId; }).filter(Boolean); }
+  /** the transfer config with the data's cycle range when the config has none for that cycle (never replaces one) */
+  function cycleConfig(config) {
+    var tr = (config && config.target_rule) || {}, have = tr.cycle_ranges || {};
+    if (!PV.cycleId || have[PV.cycleId] || !PV.range[0]) { return config; }
+    var ranges = {};
+    Object.keys(have).forEach(function (k) { ranges[k] = have[k]; });
+    ranges[PV.cycleId] = PV.range.slice();
+    var t2 = {}; Object.keys(tr).forEach(function (k) { t2[k] = tr[k]; }); t2.cycle_ranges = ranges;
+    var c2 = {}; Object.keys(config).forEach(function (k) { c2[k] = config[k]; }); c2.target_rule = t2;
+    return c2;
+  }
 
   /* ---- Calendar view of the preview (requested by Raaya and Eran 26.11.2026) ----
    * Display only, on the same rows and the same top picks as the cards. The
    * month grid is the existing buildMonth (holidays, Shabbat times); only
    * the items of each day are the preview's own. */
-  var PREVIEW_MONTHS = ["2027-01", "2027-02", "2027-03", "2027-04", "2027-05", "2027-06"];
   var PREVIEW_CATS = [
     { key: "ok", label: "אולם פנוי, הצעה אפשרית", cls: "s-possible" },
     { key: "pending", label: "אפשרי בכפוף לבירור", cls: "pv-c-pending" },
@@ -2194,7 +2412,8 @@ window.ProposalsLogic = (function () {
    *  keeps all its proposals in `day`, so nothing is out of reach. */
   function previewCalendar(rows, key, opts) {
     opts = opts || {};
-    if (PREVIEW_MONTHS.indexOf(key) === -1) { key = PREVIEW_MONTHS[0]; }
+    var months = pvMonthsFor(rows);
+    if (months.indexOf(key) === -1) { key = months[0] || key; }
     var moved = opts.transferred || {};
     var props = (rows || []).filter(function (r) { return r.section !== "gap" && isIsoDate(r.date) && !moved[r.id]; });
     var top = {};
@@ -2220,11 +2439,11 @@ window.ProposalsLogic = (function () {
         shownTotal += c.items.length; hiddenTotal += c.hidden;
       });
     });
-    var i = PREVIEW_MONTHS.indexOf(key);
+    var i = months.indexOf(key);
     month.shown = shownTotal;
     month.hidden = hiddenTotal;
-    month.prev = i > 0 ? PREVIEW_MONTHS[i - 1] : "";
-    month.next = i < PREVIEW_MONTHS.length - 1 ? PREVIEW_MONTHS[i + 1] : "";
+    month.prev = i > 0 ? months[i - 1] : "";
+    month.next = i !== -1 && i < months.length - 1 ? months[i + 1] : "";
     return month;
   }
 
@@ -2235,7 +2454,7 @@ window.ProposalsLogic = (function () {
      without it. Nothing here blocks, ranks or changes a proposal: the blocking rules stay ENGINE's
      and the transfer's. Same label maps as ENGINE's normaliser (activity_maps of the cycle config). */
   var ACTIVITY_BOARD_ID = "1150361728";
-  var ACTIVITY_RANGE = ["2027-01-01", "2027-06-30"];
+  /* the activities read are those of the data's cycle range (setPreviewContext), never a typed window */
   var ACTIVITY_COLS = ["date4", "status3", "status", "link_to____________8", "hour_mm1sy0d4", "hour_mm1sf7sr", "h_transfer_key"];
   var ACTIVITY_TYPE_KIND = { "פתוחה": "show", "מכור": "show", "פרינג'": "show", "החממה": "show", "הצגה": "show",
     "חזרות": "rehearsal", "גנרלית": "rehearsal", "טכני": "other", "צילומי סטילס": "other", "צילומי וידיאו": "other",
@@ -2252,11 +2471,13 @@ window.ProposalsLogic = (function () {
   var ACTIVITY_UNKNOWN_PEOPLE = "המשתתפים בפעילות אינם ידועים למערכת, ולכן לא נבדקה התנגשות במשתתפים. " +
     "לפני העברה יש לבדוק. בדיקת ההתנגשויות של ההעברה רצה בכל מקרה.";
 
-  function activityQuery() {
+  function activityQuery(range) {
+    var R = range || PV.range;
+    if (!R || !isIsoDate(R[0]) || !isIsoDate(R[1])) { throw new Error("no cycle range to read the activities of"); }
     return assertReadOnly(
       "query ($board: [ID!], $cols: [String!], $cursor: String) {" +
       " boards (ids: $board) { id items_page (limit: 200, cursor: $cursor, query_params: {rules: [{column_id: \"date4\"," +
-      " compare_value: [\"" + ACTIVITY_RANGE[0] + "\", \"" + ACTIVITY_RANGE[1] + "\"], operator: between}]}) { cursor items { id name" +
+      " compare_value: [\"" + R[0] + "\", \"" + R[1] + "\"], operator: between}]}) { cursor items { id name" +
       " group { title } column_values (ids: $cols) { id text ... on BoardRelationValue { display_value linked_item_ids } } } } } }");
   }
 
@@ -2322,39 +2543,49 @@ window.ProposalsLogic = (function () {
     });
   }
 
-  /** Where the calendar opens: the first cycle month with a shown proposal. */
-  function previewFirstMonth(rows, all) {
-    var top = {};
-    previewShowCards(rows || []).forEach(function (c) { c.top.concat(c.alt).forEach(function (r) { top[r.id] = 1; }); });
-    var months = (rows || []).filter(function (r) { return r.section !== "gap" && (all || top[r.id]); })
-      .map(function (r) { return monthKey(r.date); }).filter(function (k) { return PREVIEW_MONTHS.indexOf(k) !== -1; }).sort();
-    return months[0] || PREVIEW_MONTHS[0];
+  /** The months of the preview calendar: the cycle's (setPreviewContext); without a context, the rows' own span. */
+  function pvMonthsFor(rows) {
+    if (PV.months.length) { return PV.months.slice(); }
+    var ks = (rows || []).filter(function (r) { return r.section !== "gap" && isIsoDate(r.date); }).map(function (r) { return monthKey(r.date); }).sort();
+    return ks.length ? monthSpan(ks[0], ks[ks.length - 1]) : [];
   }
 
-  function previewTargetsSummary() {
-    var s = { verified: 0, verifiedShows: 0, decided: 0, decidedShows: [] };
-    PREVIEW_TARGETS.forEach(function (t) {
-      if (t.source === "monday") { s.verified += t.target; s.verifiedShows++; }
-      else { s.decided += t.target; s.decidedShows.push(t.show); }
+  /** Where the calendar opens: the first cycle month with a shown proposal. */
+  function previewFirstMonth(rows, all) {
+    var top = {}, cyc = pvMonthsFor(rows);
+    previewShowCards(rows || []).forEach(function (c) { c.top.concat(c.alt).forEach(function (r) { top[r.id] = 1; }); });
+    var months = (rows || []).filter(function (r) { return r.section !== "gap" && (all || top[r.id]); })
+      .map(function (r) { return monthKey(r.date); }).filter(function (k) { return cyc.indexOf(k) !== -1; }).sort();
+    return months[0] || cyc[0] || "";
+  }
+
+  /** the targets of the cycle's shows as read now: their sum, and the shows without a target in monday */
+  function previewTargetsSummary(targets) {
+    var s = { verified: 0, verifiedShows: 0, missingShows: [], read: PV.targetsRead };
+    previewTargets(targets).forEach(function (t) {
+      if (t.target != null) { s.verified += t.target; s.verifiedShows++; }
+      else { s.missingShows.push(t.show); }
     });
     return s;
   }
 
   return {
     PREVIEW_BOARD_ID: PREVIEW_BOARD_ID, PREVIEW_TITLE: PREVIEW_TITLE, PREVIEW_KIND: PREVIEW_KIND,
-    PREVIEW_DATA_DATE: PREVIEW_DATA_DATE, PREVIEW_LEVELS: PREVIEW_LEVELS,
+    PREVIEW_LEVELS: PREVIEW_LEVELS, cycleIdOf: cycleIdOf, showIdOf: showIdOf, monthSpan: monthSpan,
+    previewCycleInfo: previewCycleInfo, previewRowsOfCycle: previewRowsOfCycle, previewTargetsFrom: previewTargetsFrom,
+    setPreviewContext: setPreviewContext, previewContext: previewContext, previewMonths: previewMonths, cycleConfig: cycleConfig,
     PREVIEW_COLS: PREVIEW_COLS, isPreviewBoard: isPreviewBoard, previewQuery: previewQuery,
     ACTIVITY_BOARD_ID: ACTIVITY_BOARD_ID, ACTIVITY_COLS: ACTIVITY_COLS, ACTIVITY_KIND_LABEL: ACTIVITY_KIND_LABEL,
     ACTIVITY_UNKNOWN_PEOPLE: ACTIVITY_UNKNOWN_PEOPLE, activityQuery: activityQuery, activityCid: activityCid,
     normaliseActivityItem: normaliseActivityItem, activityHour: activityHour, mergeActivities: mergeActivities, activityWarnings: activityWarnings,
     parseRoster: parseRoster, rosterGroups: rosterGroups, ROSTER_STATE: ROSTER_STATE,
     normalisePreviewItem: normalisePreviewItem, previewSections: previewSections, previewSummary: previewSummary,
-    PREVIEW_TOP: PREVIEW_TOP, PREVIEW_TARGETS: PREVIEW_TARGETS, previewShowCards: previewShowCards,
+    PREVIEW_TOP: PREVIEW_TOP, previewShowCards: previewShowCards,
     pvChronological: pvChronological, previewCheckedDates: previewCheckedDates, previewDecision: previewDecision,
-    PREVIEW_CYCLE_ID: PREVIEW_CYCLE_ID, previewCardTargets: previewCardTargets, previewTargetLine: previewTargetLine,
+    previewCardTargets: previewCardTargets, previewTargetLine: previewTargetLine,
     activityCols: activityCols, previewTargetIds: previewTargetIds, activityCancelledGroups: activityCancelledGroups,
     previewTargetsSummary: previewTargetsSummary, pvPickTop: pvPickTop, pvPeopleFlag: pvPeopleFlag, pvLevelRank: pvLevelRank,
-    PREVIEW_MONTHS: PREVIEW_MONTHS, PREVIEW_CATS: PREVIEW_CATS, pvCategory: pvCategory,
+    PREVIEW_CATS: PREVIEW_CATS, pvCategory: pvCategory,
     previewCalendar: previewCalendar, previewFirstMonth: previewFirstMonth, pvDayConflicts: pvDayConflicts,
     HEB_WEEKDAYS: HEB_WEEKDAYS, CAL_MAX_CHIPS: CAL_MAX_CHIPS,
     isIsoDate: isIsoDate, isMonthKey: isMonthKey, monthKey: monthKey,
@@ -2389,7 +2620,9 @@ window.ProposalsLogic = (function () {
     summarise: summarise, modeFromContext: modeFromContext,
     contextBoardIds: contextBoardIds, isBoardConnected: isBoardConnected,
     themeFromContext: themeFromContext, STATUS_ORDER: STATUS_ORDER,
-    proposalsQuery: proposalsQuery, venuesQuery: venuesQuery,
+    proposalsQuery: proposalsQuery, groupsQuery: groupsQuery, liveGroupIds: liveGroupIds, venuesQuery: venuesQuery,
+    proposalCycles: proposalCycles, defaultCycle: defaultCycle, rowsOfCycle: rowsOfCycle, cycleRunDate: cycleRunDate,
+    cycleNameOf: cycleNameOf, monthsText: monthsText,
     columnIds: function () { return Object.keys(COL).map(function (k) { return COL[k]; }); }
   };
 })();
@@ -2404,7 +2637,8 @@ window.ProposalsLogic = (function () {
   var monday = mondayReady ? mondaySdk() : null;
   var GROUP_ID = "group_mm7fd192";
 
-  var state = { rows: [], loading: false, error: "", boardOk: null,
+  /* rows: the proposals of the cycle shown (state.cycle); all: every row of the group, every cycle */
+  var state = { rows: [], all: [], cycle: "", loading: false, error: "", boardOk: null,
                 mode: "unknown", loaded: false, canWrite: false, writeBlock: "",
                 calMonth: "", calExpanded: {}, targets: null };
   var el = function (id) { return document.getElementById(id); };
@@ -2684,13 +2918,29 @@ window.ProposalsLogic = (function () {
   }
 
   function rowById(id) {
-    return state.rows.filter(function (x) { return x.id === id; })[0];
+    return state.all.filter(function (x) { return x.id === id; })[0];
   }
 
   function replaceRow(updated) {
-    for (var i = 0; i < state.rows.length; i++) {
-      if (state.rows[i].id === updated.id) { state.rows[i] = updated; return; }
-    }
+    [state.rows, state.all].forEach(function (list) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].id === updated.id) { list[i] = updated; return; }
+      }
+    });
+  }
+
+  /** The cycle shown in the main tab: the viewer's choice, by default the latest cycle in the data. */
+  function setCycle(name) {
+    var cycles = L.proposalCycles(state.all);
+    var names = cycles.map(function (c) { return c.name; });
+    state.cycle = names.indexOf(name) !== -1 ? name : (names[0] || "");
+    state.rows = L.rowsOfCycle(state.all, state.cycle);
+    var s = el("f-cycle");
+    s.innerHTML = cycles.map(function (c) {
+      return '<option value="' + esc(c.name) + '">' + esc(c.name || "ללא מחזור") + " (" + c.count + ")</option>";
+    }).join("");
+    s.value = state.cycle;
+    el("cycle").textContent = state.cycle;
   }
 
   /** The selection block, rebuilt from the row every time. Nothing here
@@ -2895,21 +3145,31 @@ window.ProposalsLogic = (function () {
     paint('<div class="note">טוען…</div>');
     var items = [], cursor = null, guard = 0;
 
-    function page() {
+    function page(group) {
       return apiRead(L.proposalsQuery(), {
-        board: [L.BOARD_ID], group: GROUP_ID, cols: L.columnIds().concat([L.TRANSFER_STATUS_COL]), cursor: cursor
+        board: [L.BOARD_ID], group: group, cols: L.columnIds().concat([L.TRANSFER_STATUS_COL]), cursor: cursor
       }).then(function (res) {
         var boards = ((res.data || {}).boards) || [];
         var groups = (boards[0] || {}).groups || [];
         var p = (groups[0] || {}).items_page || { items: [], cursor: null };
         items = items.concat(p.items || []);
         cursor = p.cursor;
-        if (cursor && ++guard < 40) { return page(); }
+        if (cursor && ++guard < 40) { return page(group); }
+        cursor = null;
         return items;
       });
     }
 
-    return page().then(function (raw) {
+    function allGroups() {
+      return apiRead(L.groupsQuery(), { board: [L.BOARD_ID] }).then(function (res) {
+        var ids = L.liveGroupIds((((res.data || {}).boards || [])[0] || {}).groups, GROUP_ID);
+        if (!ids.length) { ids = [GROUP_ID]; }          // no group list read: the configured group, as before
+        return ids.reduce(function (chain, g) { return chain.then(function () { return page(g); }); }, Promise.resolve())
+          .then(function () { return items; });
+      });
+    }
+
+    return allGroups().then(function (raw) {
       var venueIds = [];
       raw.forEach(function (it) {
         L.linkedIds(it, L.COL.venue).forEach(function (v) {
@@ -2917,15 +3177,15 @@ window.ProposalsLogic = (function () {
         });
       });
       return loadVenueRegions(venueIds).then(function (regions) {
-        state.rows = raw.map(function (it) {
+        state.all = raw.map(function (it) {
           return L.fillFromName(L.normaliseItem(it, regions));
         });
         state.loading = false;
-        el("cycle").textContent = state.rows.length ? state.rows[0].cycle : "";
+        setCycle(state.cycle);
         refreshFilters();
         renderTable();
         if (pv.rows) { pvRender(); }
-        return loadShowTargets(state.rows).then(function (t) { state.targets = t; });
+        return loadShowTargets(state.all).then(function (t) { state.targets = t; });
       });
     }).catch(function (err) {
       state.loading = false;
@@ -2956,7 +3216,7 @@ window.ProposalsLogic = (function () {
     var h = "";
     var moved = pv.acts && pv.acts.transferred[r.id];
     if (moved) { h += ' <span class="pv-act-tag">הועבר ללוח הפעילות</span>'; }
-    var dec = !DECIDE_FROM_PREVIEW || state.boardOk === false ? null : L.previewDecision(r, state.rows);
+    var dec = !DECIDE_FROM_PREVIEW || state.boardOk === false ? null : L.previewDecision(r, state.all);
     if (dec && dec.selection && dec.selection !== L.SELECTION.none) {
       h += ' <span class="pv-tag pv-ok" data-pv-sel>' + esc(dec.selection) + "</span>";
     }
@@ -2977,7 +3237,7 @@ window.ProposalsLogic = (function () {
     if (state.boardOk === false) {
       return '\n\n<b>החלטה</b>\nסימון ההצעה (מועדף, נבחר, נדחה) נעשה בכרטיס ההחלטה של לוח "הצעות שיבוץ", ולא מתצוגה זו.';
     }
-    var d = L.previewDecision(r, state.rows);
+    var d = L.previewDecision(r, state.all);
     if (!d) {
       return '\n\n<b>החלטה</b>\n<span data-pv-nodecision>ההצעה הזו עדיין לא נמצאת בלוח "הצעות שיבוץ", ולכן אי אפשר לסמן אותה כרגע. היא תיכנס ללוח בעדכון הבא של ההצעות.</span>';
     }
@@ -3135,11 +3395,13 @@ window.ProposalsLogic = (function () {
     pv.hasUnchecked = pv.rows.some(function (r) { return r.section === "unchecked"; });
     var cards = L.previewCardTargets(L.previewShowCards(sec.ok.concat(sec.cond, sec.gap, sec.blocked, sec.unchecked)), pv.targets, pv.acts ? pv.actsRaw : null);
     var ts = L.previewTargetsSummary();
+    pvBanner();
     var shownTop = 0, shownAlt = 0, gaps = 0;
     cards.forEach(function (c) { shownTop += c.top.length; shownAlt += c.alt.length; if (c.gap) { gaps++; } });
     el("pv-summary").innerHTML =
-      '<span class="stat"><b>' + ts.verified + "</b> הופעות יעד מוזנות ב-Monday (" + ts.verifiedShows + " הצגות)</span>" +
-      (ts.decided ? '<span class="stat"><b>' + ts.decided + "</b> יעד שהוחלט וטרם הוזן (" + esc(ts.decidedShows.join(", ")) + ")</span>" : "") +
+      (ts.read ? '<span class="stat"><b>' + ts.verified + "</b> הופעות יעד מוזנות ב-Monday (" + ts.verifiedShows + " הצגות)</span>" +
+        (ts.missingShows.length ? '<span class="stat"><b>' + ts.missingShows.length + "</b> הצגות בלי יעד ב-Monday (" + esc(ts.missingShows.join(", ")) + ")</span>" : "")
+        : '<span class="stat">היעדים לא נקראו מלוח ההצגות</span>') +
       '<span class="stat s-possible"><b>' + shownTop + "</b> הצעות מובילות</span>" +
       '<span class="stat s-review"><b>' + shownAlt + "</b> חלופות לבדיקה</span>" +
       '<span class="stat s-deep"><b>' + gaps + "</b> הצגות עם חוסר</span>" +
@@ -3337,7 +3599,7 @@ window.ProposalsLogic = (function () {
       '<span><span class="pv-cf">התנגשות</span> אותו אולם ותאריך לכמה הצגות</span>' +
       '<span><span class="chip pv-act" style="display:inline-block;width:auto;padding:0 6px">בלוח</span> פעילות שכבר בלוח הפעילות</span></div>';
     el("pv-body").innerHTML =
-      '<div class="count" style="margin-bottom:10px">יומן ההצעות הראשוניות, ינואר עד יוני 2027. אלה הצעות בלבד: שום הופעה לא שובצה ולא אושרה. ' +
+      '<div class="count" style="margin-bottom:10px">יומן ההצעות הראשוניות, ' + esc(L.monthsText(L.previewMonths())) + '. אלה הצעות בלבד: שום הופעה לא שובצה ולא אושרה. ' +
       (pv.calAll ? "מוצגות כל ההצעות." : "מוצגות ההצעות המובילות בלבד, כמו בכרטיסי ההצגות.") +
       " לחיצה על יום פותחת את הפירוט שלו בתוך היומן, ולחיצה נוספת סוגרת אותו. כפתור החלופות שבתוך היום מציג את כל ההצעות של אותו יום.</div>" +
       '<section class="cal pv-cal" style="margin:0" aria-label="יומן ההצעות הראשוניות"><div class="cal-head">' +
@@ -3411,7 +3673,8 @@ window.ProposalsLogic = (function () {
     }
     return page().then(function (raw) {
       pv.loading = false;
-      pv.rows = raw.map(L.normalisePreviewItem);
+      var tr = window.CalendarTargetRule && window.CalendarTargetRule.CONFIG && window.CalendarTargetRule.CONFIG.target_rule;
+      pv.rows = L.setPreviewContext({ rows: raw.map(L.normalisePreviewItem), ranges: (tr && tr.cycle_ranges) || {} });
       var props = pv.rows.filter(function (r) { return r.section === "ok" || r.section === "cond"; });
       pvFill("pv-show", L.distinct(pv.rows, "show"));
       pvFill("pv-venue", L.distinct(props, "venue"));
@@ -3425,12 +3688,14 @@ window.ProposalsLogic = (function () {
     });
   }
 
-  /* the targets now, from the shows board (read only). Failure: the snapshot targets, said so on the card. */
+  /* the targets now, from the shows board (read only), for the shows of the data's cycle. Failure: "not read", said so on the card. */
   function pvLoadTargets() {
     pv.targets = null;
-    return apiRead(L.showTargetsQuery(), { ids: L.previewTargetIds(), cols: [L.SHOW_TARGET_COL] })
-      .then(function (res) { pv.targets = L.showTargetMap((res.data || {}).items || []); })
-      .catch(function () { pv.targets = null; });
+    var ids = L.previewTargetIds();
+    if (!ids.length) { L.setPreviewContext({ live: null }); return Promise.resolve(); }
+    return apiRead(L.showTargetsQuery(), { ids: ids, cols: [L.SHOW_TARGET_COL] })
+      .then(function (res) { pv.targets = L.showTargetMap((res.data || {}).items || []); L.setPreviewContext({ live: pv.targets }); })
+      .catch(function () { pv.targets = null; L.setPreviewContext({ live: null }); });
   }
 
   /* existing activities: read after the proposals, so a viewer without access to the activity board still
@@ -3480,10 +3745,20 @@ window.ProposalsLogic = (function () {
     if (preview && !pv.rows && !pv.loading) { pvLoad(); }
   }
 
-  function wirePreview() {
+  /** the banner: the data's cycle and the newest ENGINE run of that cycle on the proposals board */
+  function pvBanner() {
+    var ctx = L.previewContext();
+    var name = L.cycleNameOf(state.all, ctx.cycleId) || ctx.cycleId;
+    var when = L.cycleRunDate(state.all, ctx.cycleId);
     el("pv-banner").innerHTML = esc(L.PREVIEW_TITLE) +
-      "<small>צילום הנתונים: " + esc(L.PREVIEW_DATA_DATE) + ". המידע אינו מתעדכן אוטומטית. הצעות ראשוניות מהרצה מקומית של המנוע על נתוני אמת. אינן שיבוצים, אינן מאושרות, " +
+      (name ? '<small data-pv-cycle="' + esc(ctx.cycleId) + '">' + esc(name) + (ctx.months.length ? ": " + esc(L.monthsText(ctx.months)) : "") +
+        (ctx.cycleIds.length > 1 ? ". בבורד יש גם שורות של מחזורים אחרים, והן אינן מוצגות כאן" : "") + "</small>" : "") +
+      "<small>צילום הנתונים: " + esc(when || "לא ידוע") + ". המידע אינו מתעדכן אוטומטית. הצעות ראשוניות מהרצה מקומית של המנוע על נתוני אמת. אינן שיבוצים, אינן מאושרות, " +
       "ואי אפשר לסמן או להעביר אותן מכאן. משתתף שלא ענה מסומן 'לא ענה' ואינו נחשב זמין.</small>";
+  }
+
+  function wirePreview() {
+    pvBanner();
     ["pv-show", "pv-venue", "pv-level", "pv-from", "pv-to"].forEach(function (id) {
       el(id).addEventListener("change", function () { pv.limit = {}; pvRender(); });
     });
@@ -3534,6 +3809,12 @@ window.ProposalsLogic = (function () {
   function wire() {
     wirePreview();
     wireCalendar();
+    el("f-cycle").addEventListener("change", function () {
+      setCycle(el("f-cycle").value);
+      state.calMonth = ""; state.calExpanded = {};
+      refreshFilters();
+      renderTable();
+    });
     ["f-show", "f-status", "f-selection", "f-venue", "f-region",
      "f-from", "f-to", "f-action", "f-sort"]
       .forEach(function (id) {
