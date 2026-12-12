@@ -80,6 +80,27 @@
   select,input,textarea{font:inherit;border:1px solid var(--line);border-radius:7px;
                padding:5px 8px;background:var(--card);color:var(--ink);max-width:180px}
   main{padding:14px 18px}
+  /* 10.12.2026: multi-select filters (checkbox list + removable chips) */
+  .msel-field{display:flex;gap:6px;align-items:center;color:var(--muted);position:relative}
+  details.msel{position:relative}
+  details.msel>summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:5px 26px 5px 8px;
+    background:var(--card);color:var(--ink);min-width:90px;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;position:relative}
+  details.msel>summary::-webkit-details-marker{display:none}
+  details.msel>summary::after{content:"▾";position:absolute;left:8px;color:var(--muted)}
+  details.msel[open]>summary{border-color:var(--accent)}
+  .msel-list{position:absolute;z-index:30;top:calc(100% + 4px);right:0;min-width:220px;max-height:320px;overflow:auto;
+    background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.12);padding:6px}
+  .msel-list label{display:flex;gap:8px;align-items:center;padding:7px 6px;border-radius:6px;color:var(--ink);cursor:pointer}
+  .msel-list label:hover{background:var(--line)}
+  .msel-list input{width:18px;height:18px;margin:0}
+  .msel-list .msel-none{width:100%;margin-bottom:4px}
+  .msel-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 18px 10px;background:var(--card);border-bottom:1px solid var(--line)}
+  .msel-chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--accent);color:var(--accent);
+    border-radius:999px;padding:3px 10px;font-size:.92em}
+  .msel-chip button{border:0;background:none;padding:0 2px;font-size:1.1em;line-height:1;color:inherit;cursor:pointer}
+  @media (max-width:560px){ .msel-field{width:100%;flex-wrap:wrap} details.msel{flex:1}
+    details.msel>summary{max-width:none} .msel-list{position:static;min-width:0;max-height:50vh;margin-top:4px;box-shadow:none}
+    .msel-list label{padding:10px 6px} .msel-chips{padding:0 12px 10px} }
   table{width:100%;border-collapse:collapse;background:var(--card);
         border:1px solid var(--line);border-radius:10px;overflow:hidden}
   th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line)}
@@ -295,13 +316,14 @@
   <details class="filters-wrap" open>
   <summary>סינון</summary>
   <div class="filters">
-    <label>הצגה <select id="pv-show"><option value="">הכל</option></select></label>
-    <label>אולם <select id="pv-venue"><option value="">הכל</option></select></label>
-    <label>התאמה <select id="pv-level"><option value="">הכל</option></select></label>
+    <div class="msel-field">הצגה <details class="msel" id="pv-show"><summary>הכל</summary><div class="msel-list"></div></details></div>
+    <div class="msel-field">אולם <details class="msel" id="pv-venue"><summary>הכל</summary><div class="msel-list"></div></details></div>
+    <div class="msel-field">התאמה <details class="msel" id="pv-level"><summary>הכל</summary><div class="msel-list"></div></details></div>
     <label>מתאריך <input type="date" id="pv-from"></label>
     <label>עד <input type="date" id="pv-to"></label>
     <button id="pv-clear">נקה סינון</button>
   </div>
+  <div class="msel-chips" id="pv-chips" hidden></div>
   </details>
   <div class="pv-views" role="group" aria-label="אופן התצוגה">
     <button id="pv-v-shows" aria-pressed="true">לפי הצגה</button>
@@ -317,10 +339,10 @@
 <summary>סינון ומיון</summary>
 <div class="filters" id="filters">
   <label>מחזור <select id="f-cycle"></select></label>
-  <label>הצגה <select id="f-show"><option value="">הכל</option></select></label>
-  <label>סטטוס <select id="f-status"><option value="">הכל</option></select></label>
+  <div class="msel-field">הצגה <details class="msel" id="f-show"><summary>הכל</summary><div class="msel-list"></div></details></div>
+  <div class="msel-field">סטטוס <details class="msel" id="f-status"><summary>הכל</summary><div class="msel-list"></div></details></div>
   <label>בחירה <select id="f-selection"><option value="">הכל</option></select></label>
-  <label>אולם <select id="f-venue"><option value="">הכל</option></select></label>
+  <div class="msel-field">אולם <details class="msel" id="f-venue"><summary>הכל</summary><div class="msel-list"></div></details></div>
   <label>אזור <select id="f-region"><option value="">הכל</option></select></label>
   <label>מתאריך <input type="date" id="f-from"></label>
   <label>עד <input type="date" id="f-to"></label>
@@ -332,6 +354,7 @@
   </select></label>
   <button id="clear">נקה סינון</button>
 </div>
+<div class="msel-chips" id="f-chips" hidden></div>
 </details>
 
 <main id="main"><div class="note">טוען…</div></main>
@@ -1413,13 +1436,20 @@ window.ProposalsLogic = (function () {
     return (row && row.selectionStatus) ? row.selectionStatus : SELECTION.none;
   }
 
+  /** 10.12.2026 (Raaya): a filter holds one value or a list of values. Inside one filter the values are OR (the row
+   *  matches one of them); different filters are AND. An empty value or an empty list does not filter. */
+  function inSel(sel, v) {
+    if (Array.isArray(sel)) { return !sel.length || sel.indexOf(v) !== -1; }
+    return !sel || v === sel;
+  }
+
   function applyFilters(rows, f) {
     f = f || {};
     return (rows || []).filter(function (r) {
-      if (f.show && r.show !== f.show) { return false; }
-      if (f.status && r.status !== f.status) { return false; }
+      if (!inSel(f.show, r.show)) { return false; }
+      if (!inSel(f.status, r.status)) { return false; }
       if (f.selection && effectiveSelection(r) !== f.selection) { return false; }
-      if (f.venue && r.venue !== f.venue) { return false; }
+      if (!inSel(f.venue, r.venue)) { return false; }
       if (f.region && r.region !== f.region) { return false; }
       if (f.from && (!r.date || r.date < f.from)) { return false; }
       if (f.to && (!r.date || r.date > f.to)) { return false; }
@@ -2082,18 +2112,19 @@ window.ProposalsLogic = (function () {
              roster: parseRoster(t("pv_roster")) };
   }
 
-  /** f: {show, venue, from, to, level}. Gaps are filtered by show only. */
+  /** f: {show, venue, from, to, level}; show, venue and level are one value or a list (OR inside, AND between).
+   *  Gaps are filtered by show only. */
   function previewSections(rows, f) {
     f = f || {};
     var out = { ok: [], cond: [], gap: [], blocked: [], unchecked: [] };
     rows.forEach(function (r) {
-      if (f.show && r.show !== f.show) { return; }
-      if (r.section === "unchecked") { if (f.venue && r.venue !== f.venue) { return; } out.unchecked.push(r); return; }
+      if (!inSel(f.show, r.show)) { return; }
+      if (r.section === "unchecked") { if (!inSel(f.venue, r.venue)) { return; } out.unchecked.push(r); return; }
       if (r.section !== "gap") {
-        if (f.venue && r.venue !== f.venue) { return; }
+        if (!inSel(f.venue, r.venue)) { return; }
         if (f.from && r.date < f.from) { return; }
         if (f.to && r.date > f.to) { return; }
-        if (f.level && r.level !== f.level) { return; }
+        if (!inSel(f.level, r.level)) { return; }
       }
       out[r.section].push(r);
     });
@@ -2615,7 +2646,7 @@ window.ProposalsLogic = (function () {
     parseScore: parseScore, formatScore: formatScore,
     normaliseItem: normaliseItem, fillFromName: fillFromName,
     venueRegionMap: venueRegionMap, effectiveSelection: effectiveSelection,
-    applyFilters: applyFilters, sortRows: sortRows, distinct: distinct,
+    applyFilters: applyFilters, inSel: inSel, sortRows: sortRows, distinct: distinct,
     statusClass: statusClass, selectionClass: selectionClass, shortDate: shortDate,
     summarise: summarise, modeFromContext: modeFromContext,
     contextBoardIds: contextBoardIds, isBoardConnected: isBoardConnected,
@@ -2642,6 +2673,75 @@ window.ProposalsLogic = (function () {
                 mode: "unknown", loaded: false, canWrite: false, writeBlock: "",
                 calMonth: "", calExpanded: {}, targets: null };
   var el = function (id) { return document.getElementById(id); };
+
+  /* ---- 10.12.2026: multi-select filters. State only here; values are the labels the rows carry. ---- */
+  var MSEL = {}, MSEL_VALUES = {};
+  var MSEL_CHIPS = { "pv-show": "pv-chips", "pv-venue": "pv-chips", "pv-level": "pv-chips",
+                     "f-show": "f-chips", "f-status": "f-chips", "f-venue": "f-chips" };
+  function mselLabel(id) { return (el(id).parentNode.firstChild.textContent || "").trim(); }
+  function mselGet(id) { return (MSEL[id] || []).slice(); }
+  function mselSummary(sel) { return !sel.length ? "הכל" : sel.length === 1 ? sel[0] : sel.length + " נבחרו"; }
+  function mselRender(id) {
+    var d = el(id), sel = MSEL[id] || [], vals = MSEL_VALUES[id] || [];
+    d.querySelector("summary").textContent = mselSummary(sel);
+    d.querySelector("summary").title = sel.join(", ");
+    d.querySelector(".msel-list").innerHTML =
+      '<button type="button" class="msel-none" data-msel-none' + (sel.length ? "" : " disabled") + ">ניקוי הבחירה</button>" +
+      (vals.length ? vals.map(function (v, i) {
+        return '<label><input type="checkbox" data-msel-i="' + i + '"' + (sel.indexOf(v) !== -1 ? " checked" : "") + "> " +
+          esc(v) + "</label>";
+      }).join("") : '<div class="note">אין ערכים</div>');
+    mselChips(MSEL_CHIPS[id]);
+  }
+  function mselChips(box) {
+    var html = "";
+    Object.keys(MSEL_CHIPS).forEach(function (id) {
+      if (MSEL_CHIPS[id] !== box || !el(id)) { return; }
+      (MSEL[id] || []).forEach(function (v) {
+        html += '<span class="msel-chip">' + esc(mselLabel(id)) + ": " + esc(v) +
+          ' <button type="button" aria-label="הסרת ' + esc(v) + '" data-msel-rm="' + id + '" data-msel-v="' +
+          esc(v) + '">×</button></span>';
+      });
+    });
+    el(box).innerHTML = html;
+    el(box).hidden = !html;
+  }
+  /** New option list (after a load). A selected value that no longer exists is dropped. */
+  function mselFill(id, values) {
+    MSEL_VALUES[id] = values.slice();
+    MSEL[id] = (MSEL[id] || []).filter(function (v) { return values.indexOf(v) !== -1; });
+    mselRender(id);
+  }
+  function mselClear(id) { MSEL[id] = []; mselRender(id); }
+  function mselWire(id, onChange) {
+    var d = el(id);
+    d.addEventListener("change", function (e) {
+      var i = e.target.getAttribute("data-msel-i");
+      if (i === null) { return; }
+      e.stopPropagation();
+      var v = MSEL_VALUES[id][+i], sel = MSEL[id] || (MSEL[id] = []);
+      var at = sel.indexOf(v);
+      if (e.target.checked && at === -1) { sel.push(v); } else if (!e.target.checked && at !== -1) { sel.splice(at, 1); }
+      mselRender(id); onChange();
+    });
+    d.addEventListener("click", function (e) {
+      if (e.target.closest("[data-msel-none]")) { e.preventDefault(); mselClear(id); onChange(); }
+    });
+  }
+  function mselWireChips(box, onChange) {
+    el(box).addEventListener("click", function (e) {
+      var b = e.target.closest("[data-msel-rm]");
+      if (!b) { return; }
+      var id = b.getAttribute("data-msel-rm"), v = b.getAttribute("data-msel-v");
+      MSEL[id] = (MSEL[id] || []).filter(function (x) { return x !== v; });
+      mselRender(id); onChange();
+    });
+  }
+  document.addEventListener("click", function (e) {           // a click outside closes an open list
+    Array.prototype.forEach.call(document.querySelectorAll("details.msel[open]"), function (d) {
+      if (!d.contains(e.target)) { d.removeAttribute("open"); }
+    });
+  });
 
   /** The single door to the network. Both guards below funnel through it,
    *  so there is exactly one place in this file that can reach monday. */
@@ -2700,9 +2800,9 @@ window.ProposalsLogic = (function () {
 
   function currentFilters() {
     return {
-      show: el("f-show").value, status: el("f-status").value,
+      show: mselGet("f-show"), status: mselGet("f-status"),
       selection: el("f-selection").value,
-      venue: el("f-venue").value, region: el("f-region").value,
+      venue: mselGet("f-venue"), region: el("f-region").value,
       from: el("f-from").value, to: el("f-to").value,
       needsActionOnly: el("f-action").checked
     };
@@ -3096,10 +3196,10 @@ window.ProposalsLogic = (function () {
   }
 
   function refreshFilters() {
-    fillSelect("f-show", L.distinct(state.rows, "show"));
-    fillSelect("f-status", L.distinct(state.rows, "status"));
+    mselFill("f-show", L.distinct(state.rows, "show"));
+    mselFill("f-status", L.distinct(state.rows, "status"));
     fillSelect("f-selection", L.SELECTION_LABELS.slice());
-    fillSelect("f-venue", L.distinct(state.rows, "venue"));
+    mselFill("f-venue", L.distinct(state.rows, "venue"));
     fillSelect("f-region", L.distinct(state.rows, "region"));
     el("filters-wrap").hidden = false;
   }
@@ -3208,7 +3308,7 @@ window.ProposalsLogic = (function () {
   }
 
   function pvFilters() {
-    return { show: el("pv-show").value, venue: el("pv-venue").value, level: el("pv-level").value,
+    return { show: mselGet("pv-show"), venue: mselGet("pv-venue"), level: mselGet("pv-level"),
              from: el("pv-from").value, to: el("pv-to").value };
   }
 
@@ -3390,10 +3490,11 @@ window.ProposalsLogic = (function () {
 
   function pvRender() {
     if (!pv.rows) { return; }
-    var sec = L.previewSections(pv.rows, pvFilters());
+    var pf = pvFilters(), sec = L.previewSections(pv.rows, pf);
     pv.hasBlocked = pv.rows.some(function (r) { return r.section === "blocked"; });
     pv.hasUnchecked = pv.rows.some(function (r) { return r.section === "unchecked"; });
-    var cards = L.previewCardTargets(L.previewShowCards(sec.ok.concat(sec.cond, sec.gap, sec.blocked, sec.unchecked)), pv.targets, pv.acts ? pv.actsRaw : null);
+    var cards = L.previewCardTargets(L.previewShowCards(sec.ok.concat(sec.cond, sec.gap, sec.blocked, sec.unchecked)), pv.targets, pv.acts ? pv.actsRaw : null)
+      .filter(function (c) { return L.inSel(pf.show, c.show); });   // 10.12.2026: shows picked = only their cards
     var ts = L.previewTargetsSummary();
     pvBanner();
     var shownTop = 0, shownAlt = 0, gaps = 0;
@@ -3676,9 +3777,9 @@ window.ProposalsLogic = (function () {
       var tr = window.CalendarTargetRule && window.CalendarTargetRule.CONFIG && window.CalendarTargetRule.CONFIG.target_rule;
       pv.rows = L.setPreviewContext({ rows: raw.map(L.normalisePreviewItem), ranges: (tr && tr.cycle_ranges) || {} });
       var props = pv.rows.filter(function (r) { return r.section === "ok" || r.section === "cond"; });
-      pvFill("pv-show", L.distinct(pv.rows, "show"));
-      pvFill("pv-venue", L.distinct(props, "venue"));
-      pvFill("pv-level", L.distinct(props, "level"));
+      mselFill("pv-show", L.distinct(pv.rows, "show"));
+      mselFill("pv-venue", L.distinct(props, "venue"));
+      mselFill("pv-level", L.distinct(props, "level"));
       pvRender();
       return pvLoadTargets().then(pvLoadActivities);
     }).catch(function () {
@@ -3759,12 +3860,14 @@ window.ProposalsLogic = (function () {
 
   function wirePreview() {
     pvBanner();
-    ["pv-show", "pv-venue", "pv-level", "pv-from", "pv-to"].forEach(function (id) {
-      el(id).addEventListener("change", function () { pv.limit = {}; pvRender(); });
-    });
+    var pvChanged = function () { pv.limit = {}; pvRender(); };
+    ["pv-from", "pv-to"].forEach(function (id) { el(id).addEventListener("change", pvChanged); });
+    ["pv-show", "pv-venue", "pv-level"].forEach(function (id) { mselWire(id, pvChanged); });
+    mselWireChips("pv-chips", pvChanged);
     el("pv-clear").addEventListener("click", function () {
-      ["pv-show", "pv-venue", "pv-level", "pv-from", "pv-to"].forEach(function (id) { el(id).value = ""; });
-      pv.limit = {}; pvRender();
+      ["pv-from", "pv-to"].forEach(function (id) { el(id).value = ""; });
+      ["pv-show", "pv-venue", "pv-level"].forEach(mselClear);
+      pvChanged();
     });
     el("pv-body").addEventListener("click", function (e) {
       var mo = e.target.closest("[data-pv-month]");
@@ -3815,15 +3918,16 @@ window.ProposalsLogic = (function () {
       refreshFilters();
       renderTable();
     });
-    ["f-show", "f-status", "f-selection", "f-venue", "f-region",
-     "f-from", "f-to", "f-action", "f-sort"]
+    ["f-selection", "f-region", "f-from", "f-to", "f-action", "f-sort"]
       .forEach(function (id) {
         el(id).addEventListener("change", renderTable);
       });
+    ["f-show", "f-status", "f-venue"].forEach(function (id) { mselWire(id, renderTable); });
+    mselWireChips("f-chips", renderTable);
     el("clear").addEventListener("click", function () {
-      ["f-show", "f-status", "f-selection", "f-venue", "f-region",
-       "f-from", "f-to", "f-sort"]
+      ["f-selection", "f-region", "f-from", "f-to", "f-sort"]
         .forEach(function (id) { el(id).value = ""; });
+      ["f-show", "f-status", "f-venue"].forEach(mselClear);
       el("f-sort").value = "score";
       el("f-action").checked = false;
       renderTable();
